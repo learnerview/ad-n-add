@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .domain import Allocation, EvidenceBundle, Objective, Status
+from .domain import Allocation, EvidenceBundle, Objective
 from .metrics import MetricEngine
 from .repositories import DataStore
 from .temporal import on_or_before
@@ -35,7 +35,6 @@ class ComparisonBuilder:
         unallocated: float,
         creative: list[dict],
     ) -> list[dict]:
-        request = bundle.request
         results: list[dict] = []
         results.extend(self._analysed(bundle))
         if intent.needs_proposal:
@@ -55,8 +54,10 @@ class ComparisonBuilder:
             arms = sorted({r.arm_id for r in group})
             if len(arms) < 2:
                 continue
-            varied = _varied(group[0].changed_element)
-            held = _held_fixed(group[0].held_fixed)
+            varied = _change_elements(group)
+            held = _remove_varied_overlaps(
+                _held_fixed(" ".join(r.held_fixed for r in group)), varied
+            )
             arm_results = []
             for arm in arms:
                 delivery_ids = [r.delivery_id for r in group if r.arm_id == arm]
@@ -75,6 +76,13 @@ class ComparisonBuilder:
 
     def _arm_result(self, bundle: EvidenceBundle, arm_id: str, delivery_ids: list[str]) -> dict:
         request = bundle.request
+        delivery_ids = sorted(
+            delivery_ids,
+            key=lambda d: (
+                self.store.delivery_by_id[d].delivery_date if d in self.store.delivery_by_id else "",
+                d,
+            ),
+        )
         spend = sum(float(self.store.delivery_by_id[d].spend_usd) for d in delivery_ids if d in self.store.delivery_by_id)
         outcomes, status, _ = self.metrics.outcomes(request, delivery_ids)
         contribution = self._arm_contribution(bundle, delivery_ids)
@@ -84,6 +92,7 @@ class ComparisonBuilder:
         return {
             "arm_id": arm_id,
             "label": label,
+            "delivery_ids": delivery_ids,
             "spend_usd": round(spend, 2),
             "qualifying_outcomes": outcomes,
             "primary": primary.to_dict(),
@@ -111,12 +120,16 @@ class ComparisonBuilder:
         return None
 
     def _arm_label(self, delivery_ids: list[str], arm_id: str) -> str:
-        media = []
+        media: list[str] = []
         for did in delivery_ids:
             d = self.store.delivery_by_id.get(did)
             ad = self.store.ad_by_id.get(d.ad_id) if d else None
             if ad and ad.media_path:
-                media.append(ad.media_path.lower())
+                media.extend(
+                    p.strip().lower()
+                    for p in re.split(r"[\r\n]+", ad.media_path)
+                    if p.strip()
+                )
         has_video = any(m.endswith(".mp4") for m in media)
         has_image = any(m.endswith((".jpg", ".jpeg", ".png")) for m in media)
         if has_video:
@@ -131,6 +144,8 @@ class ComparisonBuilder:
             p = arm["primary"]
             s = arm["secondary"]
             chunk = f"{arm['label']} produced {arm['qualifying_outcomes']} qualifying outcomes on ${arm['spend_usd']:g} spend"
+            if len(arm.get("delivery_ids") or []) > 1:
+                chunk += f" (pooled {', '.join(arm['delivery_ids'])})"
             if p.get("value") is not None and p.get("name") == "cost_per_outcome":
                 chunk += f" (${p['value']:.2f} each)"
             elif p.get("value") is not None and p.get("name") == "net_value":
@@ -141,7 +156,14 @@ class ComparisonBuilder:
             else:
                 chunk += f"; {s['name']} is {s.get('status')}"
             parts.append(chunk)
-        lead = f"The test varied {varied[0]}. " if varied else ""
+        if len(varied) == 1:
+            lead = f"The test varied {varied[0]}. "
+        elif varied:
+            lead = f"The test varied {', '.join(varied[:-1])} and {varied[-1]}. "
+        else:
+            lead = ""
+        if "presentation" in varied and len(varied) > 1:
+            lead += "The result compares the full ads, not one isolated element. "
         compliant = [a for a in arm_results if a["secondary"].get("meets_limit") is True and a["primary"].get("value") is not None]
         best = ""
         if compliant:
@@ -216,31 +238,44 @@ def _surface_noun(element: str) -> str:
     return "creative"
 
 
-def _varied(changed: str) -> list[str]:
-    text = (changed or "").lower()
+def _change_elements(group: list) -> list[str]:
+    """Extract the recorded change from the AB rows, not incidental copy.
+
+    ``changed_element`` also describes the control creative, its caption, and
+    its CTA. Those setup details are context; only the explicit change cue
+    belongs in ``varied``. If a design changes more than one thing, list each
+    so the finding can avoid giving one element sole credit.
+    """
+    text = " ".join((r.changed_element or "") for r in group)
+    low = text.lower()
     out: list[str] = []
-    if "video" in text and "text" in text:
+    if re.search(r"primary ad copy language from\s+.*?\s+to\s+", low):
+        out.append("ad copy language")
+    if "attachment changed from video to text" in low:
         out.append("video attached versus text only")
-    if "image" in text:
-        if "flavor" in text:
-            out.append("featured flavor")
-        if "composition" in text or "cup" in text:
-            out.append("cup composition")
-        if not any("flavor" in o or "composition" in o for o in out):
+    if "product image changed" in low:
+        if "flavor" in low:
+            out.append("flavor")
+        if "composition" in low or "cup" in low:
+            out.append("composition")
+        if not any(x in out for x in ("flavor", "composition")):
             out.append("product image")
-    if "caption" in text:
-        out.append("caption")
-    if "cta" in text or "button" in text or "label" in text:
+    if "cta changed" in low:
         out.append("CTA label")
-    if "opening" in text:
-        out.append("opening scene")
-    if "offer" in text:
-        out.append("offer")
-    if "headline" in text or "sentence" in text or "copy" in text:
-        out.append("copy")
+    if "added an opening line to the existing ad copy" in low:
+        out.append("opening line")
+    if re.search(r"the caption adds .*? before the original first sentence", low):
+        out.append("opening line")
+    if "two captions are written in different languages" in low:
+        out.append("caption language")
+    if "different advertised pdf edition and destination" in low:
+        out.extend(["advertised PDF edition", "destination"])
+    if "planned comparison changed the presentation" in low:
+        out.append("presentation")
+        if "cta difference" in low:
+            out.append("CTA label")
     if not out:
         out.append("creative element")
-    # Preserve order, remove duplicates.
     return list(dict.fromkeys(out))
 
 
@@ -248,16 +283,36 @@ def _held_fixed(held: str) -> list[str]:
     text = (held or "").lower()
     out: list[str] = []
     checks = [
-        ("audience", ("audience",)),
+        ("audience", ("audience", "qualifying cohort")),
         ("placement", ("placement",)),
-        ("copy", ("copy", "caption")),
+        ("copy", ("original body copy", "same copy", "copy structure")),
+        ("caption", ("caption",)),
         ("CTA", ("cta", "button", "cta label")),
         ("offer", ("offer",)),
         ("spend", ("spend", "budget")),
-        ("delivery dates", ("delivery dates", "dates")),
+        ("delivery dates", ("delivery dates", "delivery window")),
         ("platform", ("platform",)),
+        ("market", ("market",)),
+        ("channel", ("channel",)),
+        ("destination", ("destination",)),
+        ("media", ("media", "asset")),
     ]
     for label, keys in checks:
         if any(k in text for k in keys):
             out.append(label)
     return out or ["audience", "placement", "offer"]
+
+
+def _remove_varied_overlaps(held: list[str], varied: list[str]) -> list[str]:
+    aliases = {
+        "CTA label": ("CTA",),
+        "opening line": ("copy", "caption"),
+        "copy": ("copy", "caption"),
+        "caption": ("caption", "copy"),
+        "caption language": ("caption", "copy"),
+        "ad copy language": ("copy",),
+        "offer": ("offer",),
+        "destination": ("destination",),
+    }
+    drop = {item for label in varied for item in aliases.get(label, ())}
+    return [label for label in held if label not in drop]

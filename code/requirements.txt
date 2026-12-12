@@ -1,3 +1,3 @@
-# Runtime uses only the Python 3.11+ standard library.
-# Install these only to run the test suite.
+# The planning core uses only the Python 3.11+ standard library.
+# Install pytest to run the regression and production-boundary tests.
 pytest>=8

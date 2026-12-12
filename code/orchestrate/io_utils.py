@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import csv
 import json
+import os
+import tempfile
 from pathlib import Path
-from typing import Iterable
+from collections.abc import Iterable
 
 from .domain import Objective, Plan, Request
 
@@ -47,14 +49,42 @@ def read_requests(path: Path) -> list[Request]:
 
 
 def write_output(plans: Iterable[Plan], path: Path) -> int:
+    """Write the contract atomically.
+
+    A crash or full disk must never leave a half-written submission CSV. The
+    temporary file is created beside the destination, flushed, fsynced, and
+    replaced in one operation.
+    """
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     count = 0
-    with open(path, "w", newline="", encoding="utf-8") as fh:
-        writer = csv.writer(fh, lineterminator="\n")
-        writer.writerow(COLUMNS)
-        for plan in plans:
-            writer.writerow(_row(plan))
-            count += 1
+    tmp_name = ""
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w",
+            newline="",
+            encoding="utf-8",
+            dir=str(path.parent),
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_name = fh.name
+            writer = csv.writer(fh, lineterminator="\n")
+            writer.writerow(COLUMNS)
+            for plan in plans:
+                writer.writerow(_row(plan))
+                count += 1
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        if tmp_name:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+        raise
     return count
 
 

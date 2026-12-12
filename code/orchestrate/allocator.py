@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .domain import Allocation, Candidate, EvidenceBundle, Objective
+from .domain import Allocation, EvidenceBundle, Objective
 from .intent import Intent
 
 

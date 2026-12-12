@@ -11,7 +11,7 @@ import math
 import re
 from typing import Optional
 
-from .domain import Candidate, EvidenceBundle, Objective, Request, Status
+from .domain import Candidate, EvidenceBundle, Objective, Request
 from .intent import Intent
 from .metrics import MetricEngine
 from .repositories import DataStore

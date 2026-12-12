@@ -133,7 +133,6 @@ class CreativeBuilder:
         )
         seg = segments[0]
         ref = f"{_fmt_ms(seg.segment_start_ms)}\u2013{_fmt_ms(seg.segment_end_ms)}"
-        own = bundle.ads_by_id.get(ad_id)
         proposed = (
             f"Open with the {ref} segment; it drew {seg.cta_clicks} CTA clicks from "
             f"{seg.playbacks_at_start} playbacks at that point. Keep the offer and CTA fixed."
@@ -190,8 +189,8 @@ class CreativeBuilder:
         else:
             element = "second sentence of the copy" if len(sentences) > 1 else "primary copy"
             change = (
-                f"Rewrite the charge so the next step is explicit in one sentence, then test it against the "
-                f"current copy while holding the audience, placement, and offer fixed."
+                "Rewrite the charge so the next step is explicit in one sentence, then test it against the "
+                "current copy while holding the audience, placement, and offer fixed."
             )
         return {
             "ad_variant_id": ad_id,

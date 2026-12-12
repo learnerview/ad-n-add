@@ -1,0 +1,20 @@
+services:
+  api:
+    build:
+      context: .
+    image: orchestrate-campaign-planner:1.0.0
+    ports:
+      - "8080:8080"
+    environment:
+      ORCHESTRATE_LOG_LEVEL: ${ORCHESTRATE_LOG_LEVEL:-INFO}
+      ORCHESTRATE_JSON_LOGS: "true"
+      ORCHESTRATE_SERVICE_TOKEN: ${ORCHESTRATE_SERVICE_TOKEN:-}
+      ORCHESTRATE_API_KEY: ${ORCHESTRATE_API_KEY:-}
+      ORCHESTRATE_LLM_ENABLED: ${ORCHESTRATE_LLM_ENABLED:-auto}
+      ORCHESTRATE_LLM_CACHE_DIR: /tmp/orchestrate-llm-cache
+    volumes:
+      - ./dataset:/app/dataset:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    restart: unless-stopped

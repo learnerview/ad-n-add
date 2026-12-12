@@ -8,10 +8,18 @@ evaluation/evaluation.md
 code/evaluation/evaluation.md
 code/evaluation/usage_report.md
 
+# Local secrets and environment
+.env
+.env.*
+!.env.example
+
 # Python / tooling
 __pycache__/
 *.pyc
 *.pyo
+*.egg-info/
+build/
+dist/
 .venv/
 venv/
 env/

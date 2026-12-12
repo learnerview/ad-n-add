@@ -44,6 +44,8 @@ class LLMConfig:
             use = bool(key)
         else:
             use = enabled in {"1", "true", "yes", "on"}
+        cache = os.getenv("ORCHESTRATE_LLM_CACHE_DIR", "").strip()
+        cache_dir = Path(cache).expanduser() if cache else repo_root / ".cache" / "llm"
         return cls(
             enabled=use,
             provider=provider,
@@ -53,8 +55,33 @@ class LLMConfig:
             temperature=float(os.getenv("ORCHESTRATE_LLM_TEMPERATURE", "0")),
             max_retries=int(os.getenv("ORCHESTRATE_LLM_RETRIES", "2")),
             timeout_s=int(os.getenv("ORCHESTRATE_LLM_TIMEOUT", "60")),
-            cache_dir=repo_root / ".cache" / "llm",
+            cache_dir=cache_dir,
         )
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_int(name: str, default: int) -> int:
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        return default
+
+
+def _env_path(name: str, default: Path, base: Path) -> Path:
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return default
+    path = Path(value.strip()).expanduser()
+    return path if path.is_absolute() else (base / path)
 
 
 @dataclass(frozen=True)
@@ -64,14 +91,24 @@ class Config:
     output_path: Path
     evaluation_dir: Path
     llm: LLMConfig
+    service_token: str = ""
+    max_batch: int = 500
+    log_level: str = "INFO"
+    json_logs: bool = True
 
     @classmethod
     def load(cls, repo_root: Path | None = None) -> "Config":
-        root = Path(repo_root) if repo_root else _default_repo_root()
+        root = (Path(repo_root) if repo_root else _default_repo_root()).resolve()
         return cls(
             repo_root=root,
-            dataset_dir=root / "dataset",
-            output_path=root / "output.csv",
-            evaluation_dir=root / "code" / "evaluation",
+            dataset_dir=_env_path("ORCHESTRATE_DATASET_DIR", root / "dataset", root).resolve(),
+            output_path=_env_path("ORCHESTRATE_OUTPUT_PATH", root / "output.csv", root).resolve(),
+            evaluation_dir=_env_path(
+                "ORCHESTRATE_EVALUATION_DIR", root / "code" / "evaluation", root
+            ).resolve(),
             llm=LLMConfig.from_env(root),
+            service_token=os.getenv("ORCHESTRATE_SERVICE_TOKEN", "").strip(),
+            max_batch=max(1, _env_int("ORCHESTRATE_MAX_BATCH", 500)),
+            log_level=os.getenv("ORCHESTRATE_LOG_LEVEL", "INFO").strip().upper() or "INFO",
+            json_logs=_env_bool("ORCHESTRATE_JSON_LOGS", True),
         )

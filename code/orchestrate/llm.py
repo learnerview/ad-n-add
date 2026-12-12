@@ -25,7 +25,8 @@ class LLMClient:
         self.cfg = cfg
         self.tracker = tracker
         self.enabled = cfg.enabled and bool(cfg.api_key)
-        self.cfg.cache_dir.mkdir(parents=True, exist_ok=True)
+        if self.enabled:
+            self.cfg.cache_dir.mkdir(parents=True, exist_ok=True)
 
     # ------------------------------------------------------------------ text
     def complete(self, system: str, user: str, json_mode: bool = False) -> str | None:
