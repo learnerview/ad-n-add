@@ -1,0 +1,26 @@
+# Generated submission / local artifacts (kept out of version control)
+log.txt
+output.csv
+code.zip
+chat_transcript.zip
+agent-trace.zip
+evaluation/evaluation.md
+code/evaluation/evaluation.md
+code/evaluation/usage_report.md
+
+# Python / tooling
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+env/
+node_modules/
+.cache/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# OS
+.DS_Store
+Thumbs.db
