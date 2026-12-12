@@ -7,11 +7,11 @@ scopes, comparisons, video segments) that support it.
 from __future__ import annotations
 
 from .domain import Allocation, EvidenceBundle, Status
-from .repositories import DataStore
+from .ports import EvidenceCatalog
 
 
 class EvidenceRefBuilder:
-    def __init__(self, store: DataStore):
+    def __init__(self, store: EvidenceCatalog):
         self.store = store
 
     def build(
@@ -37,40 +37,25 @@ class EvidenceRefBuilder:
             f"{request.secondary_operator} {request.secondary_limit_pct:g}%.",
         )
 
-        allocated = {(a.ad_variant_id, a.scope_id) for a in allocations}
-        seen_scopes: set[str] = set()
+        allocated = {(a.ad_variant_id, a.scope_id): a for a in allocations}
+        rejected = self._selected_rejected(bundle, allocations)
+        pending_requested = any(
+            term in request.question.lower()
+            for term in ("pending", "under review", "not settled", "unsettled")
+        )
         for cand in bundle.candidates:
-            ad = bundle.ads_by_id.get(cand.ad_id)
             scope = bundle.scopes_by_id.get(cand.scope_id)
-            if scope and cand.scope_id not in seen_scopes:
-                seen_scopes.add(cand.scope_id)
-                cap = "no fixed cap" if scope.max_spend_usd is None else f"cap ${scope.max_spend_usd:g}"
-                add(cand.scope_id, f"Eligible placement in {scope.region}: {cap}.")
+            region = scope.region if scope else cand.scope_id
+            allocation = allocated.get((cand.ad_id, cand.scope_id))
 
-            for did in cand.delivery_ids:
-                d = self.store.delivery_by_id.get(did)
-                if not d:
-                    continue
-                add(
-                    did,
-                    f"{cand.ad_id} ran in {scope.region if scope else d.scope_id} on {d.delivery_date}: "
-                    f"${d.spend_usd:g} spent, {d.impressions} impressions, {d.clicks} clicks.",
-                )
-
-            for oid in cand.outcome_report_ids:
-                if cand.primary.status == Status.CONFIRMED:
+            unresolved_alt = (cand.ad_id, cand.scope_id) in rejected and cand.secondary.status != Status.CONFIRMED
+            if cand.primary.status == Status.CONFIRMED and not unresolved_alt:
+                for oid in cand.outcome_report_ids:
                     add(
                         oid,
                         f"{cand.outcomes} qualifying {request.success_event.replace('_', ' ')} "
-                        f"for {cand.ad_id} in {scope.region if scope else cand.scope_id}.",
+                        f"for {cand.ad_id} in {region}.",
                     )
-                else:
-                    add(
-                        oid,
-                        f"Qualifying outcome review for {cand.ad_id} in "
-                        f"{scope.region if scope else cand.scope_id} is {cand.primary.status.value}.",
-                    )
-
             for sid in cand.secondary_report_ids:
                 num = cand.context.get("secondary_numerator")
                 den = cand.context.get("secondary_denominator")
@@ -78,24 +63,60 @@ class EvidenceRefBuilder:
                     add(
                         sid,
                         f"{request.secondary_metric} {num} of {den} for {cand.ad_id} in "
-                        f"{scope.region if scope else cand.scope_id} "
-                        f"({cand.secondary.value:.2f}%).",
+                        f"{region} ({cand.secondary.value:.2f}%).",
                     )
                 else:
                     add(
                         sid,
                         f"{request.secondary_metric} for {cand.ad_id} in "
-                        f"{scope.region if scope else cand.scope_id} is {cand.secondary.status.value}.",
+                        f"{region} is {cand.secondary.status.value}.",
                     )
 
-            for lid in cand.ad_limit_ids:
-                row = next((r for r in self.store.limits_for(cand.scope_id, cand.ad_id) if r.limit_id == lid), None)
-                if row:
-                    add(lid, f"Spend cap for {cand.ad_id} in {scope.region if scope else cand.scope_id}: "
-                             f"${row.max_spend_usd:g}. {row.reason}".strip())
+            if (
+                pending_requested
+                and (cand.ad_id, cand.scope_id) in rejected
+                and cand.secondary.status != Status.CONFIRMED
+            ):
+                for did in cand.delivery_ids:
+                    d = self.store.delivery_for(did)
+                    if not d:
+                        continue
+                    add(
+                        did,
+                        f"{cand.ad_id} ran in {region} on {d.delivery_date}: "
+                        f"${d.spend_usd:g} spent, {d.impressions} impressions, {d.clicks} clicks; "
+                        f"{request.secondary_metric} is {cand.secondary.status.value}.",
+                    )
 
-            if (cand.ad_id, cand.scope_id) in allocated and ad:
-                add(ad.ad_id, f"Creative for {ad.ad_id}: \"{_snippet(ad.ad_copy)}\" CTA: {ad.cta or 'none'}.")
+            if allocation is None:
+                if scope is not None and scope.max_spend_usd is not None and scope.max_spend_usd <= 0:
+                    add(scope.scope_id, f"No approved spend for {region} at the cutoff.")
+                continue
+            scope_cap = scope.max_spend_usd if scope else None
+            ad_cap = self._ad_limit_cap(cand)
+            if (
+                scope_cap is not None
+                and allocation.allocation_usd >= scope_cap - 0.011
+                and (ad_cap is None or scope_cap <= ad_cap + 0.011)
+            ):
+                add(
+                    cand.scope_id,
+                    f"Allocation reaches the {region} scope cap of ${scope_cap:g}.",
+                )
+            if ad_cap is not None and allocation.allocation_usd >= ad_cap - 0.011 and (
+                scope_cap is None or ad_cap < scope_cap - 0.011
+            ):
+                for lid in cand.ad_limit_ids:
+                    row = next(
+                        (r for r in self.store.limits_for(cand.scope_id, cand.ad_id) if r.limit_id == lid),
+                        None,
+                    )
+                    if row:
+                        add(
+                            lid,
+                            f"Allocation reaches the approved ad cap for {cand.ad_id} in {region}: "
+                            f"${row.max_spend_usd:g}. {row.reason}".strip(),
+                        )
 
         for comp in comparisons:
             cid = comp.get("comparison_id")
@@ -105,8 +126,42 @@ class EvidenceRefBuilder:
             sid = rec.get("source_id")
             if sid:
                 add(sid, f"Creative evidence: {_snippet(rec.get('proposed_change', ''))}")
+            aid = rec.get("ad_variant_id")
+            if aid and not any(a.ad_variant_id == aid for a in allocations):
+                add(aid, f"Creative recommendation targets {aid}: {_snippet(rec.get('proposed_change', ''))}")
 
         return [{"source_id": sid, "detail": detail} for sid, detail in refs.items()]
+
+    @staticmethod
+    def _selected_rejected(bundle: EvidenceBundle, allocations: list[Allocation]) -> set[tuple[str, str]]:
+        allocated = {(a.ad_variant_id, a.scope_id) for a in allocations}
+        rejected = []
+        for cand in bundle.candidates:
+            if (cand.ad_id, cand.scope_id) in allocated:
+                continue
+            if cand.primary.status != Status.CONFIRMED:
+                continue
+            if cand.secondary.status == Status.CONFIRMED and cand.secondary.meets_limit is False:
+                reason = "miss"
+            elif cand.secondary.status in (Status.PENDING, Status.PARTIAL_WINDOW):
+                reason = "pending"
+            elif cand.fundable:
+                reason = "cap"
+            else:
+                continue
+            rejected.append((cand.efficiency, cand.ad_id, cand.scope_id, reason))
+        rejected.sort(key=lambda item: (-item[0], item[1], item[2]))
+        return {(ad_id, scope_id) for _, ad_id, scope_id, _ in rejected[:2]}
+
+    def _ad_limit_cap(self, candidate) -> float | None:
+        for lid in candidate.ad_limit_ids:
+            row = next(
+                (r for r in self.store.limits_for(candidate.scope_id, candidate.ad_id) if r.limit_id == lid),
+                None,
+            )
+            if row:
+                return float(row.max_spend_usd)
+        return None
 
 
 def _snippet(text: str, limit: int = 180) -> str:

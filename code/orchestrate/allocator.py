@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .domain import Allocation, EvidenceBundle, Objective
+from .domain import Allocation, EvidenceBundle, Objective, Request
 from .intent import Intent
 
 
@@ -64,7 +64,11 @@ class ReservationAllocator:
         return [], _amt(budget)
 
 
-def select_allocator(request, intent: Intent):
-    if request.objective == Objective.NET_VALUE and intent.reservation:
-        return ReservationAllocator()
-    return GreedyAllocator()
+@dataclass(frozen=True)
+class DefaultAllocationPolicy:
+    """Default strategy selection; replaceable without changing the pipeline."""
+
+    def select(self, request: Request, intent: Intent) -> GreedyAllocator | ReservationAllocator:
+        if request.objective == Objective.NET_VALUE and intent.reservation:
+            return ReservationAllocator()
+        return GreedyAllocator()

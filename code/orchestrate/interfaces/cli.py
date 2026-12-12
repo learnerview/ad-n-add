@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from .. import quality
 from ..config import Config
 from ..infrastructure.container import build_container
 from ..infrastructure.logging import configure_logging, get_logger
@@ -23,6 +24,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--out", default="", help="output CSV path")
     parser.add_argument("--no-llm", action="store_true", help="force the deterministic path")
     parser.add_argument("--no-evaluate", action="store_true", help="skip the scored evaluator report")
+    parser.add_argument("--quality", action="store_true", help="write sample-gold and full-run quality metrics")
     parser.add_argument("--fail-fast", action="store_true", help="abort on the first failed case")
     parser.add_argument("--check", action="store_true", help="check dataset readiness and exit")
     parser.add_argument("--log-level", default="", help="DEBUG, INFO, WARNING, ERROR")
@@ -49,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
         requests = read_requests(cfg.dataset_dir / "sample_marketing_requests.csv")
         default_out = cfg.repo_root / "sample_generated.csv"
     else:
-        requests = container.store.requests
+        requests = container.service.scored_requests()
         default_out = cfg.output_path
     if args.limit:
         requests = requests[: args.limit]
@@ -72,19 +74,43 @@ def main(argv: list[str] | None = None) -> int:
                 extra={"case_id": failure.case_id, "error_type": failure.error_type},
             )
 
+    evaluator_passed = None
+    evaluator_total = None
     if args.input == "scored" and not args.no_evaluate and not args.limit and not result.failures:
         verdicts = container.service.evaluate(result.plans)
         report_path = cfg.evaluation_dir / "evaluation.md"
         container.evaluator.write_report(verdicts, report_path)
-        passed = sum(v.overall == "pass" for v in verdicts)
-        print(f"Evaluator: {passed}/{len(verdicts)} pass -> {report_path}")
+        evaluator_passed = sum(v.overall == "pass" for v in verdicts)
+        evaluator_total = len(verdicts)
+        print(f"Evaluator: {evaluator_passed}/{evaluator_total} pass -> {report_path}")
 
     if args.input == "scored" and not args.limit:
         usage_path = cfg.evaluation_dir / "usage_report.md"
-        note = (
-            "This run used the deterministic evidence/metric/allocation engine. "
-            "Hosted LLM/vision calls run only when a provider key is configured."
-        )
+        if container.tracker.totals()["calls"]:
+            note = (
+                "This run used the deterministic evidence/metric/allocation engine plus hosted "
+                "model enrichment for validated creative prose."
+            )
+        else:
+            note = (
+                "This run used only the deterministic evidence/metric/allocation engine. "
+                "Hosted LLM/vision calls run only when a provider key is configured."
+            )
         container.tracker.write_report(usage_path, len(requests), note)
         print(f"Usage report -> {usage_path}")
+
+    if args.quality:
+        sample_requests = read_requests(cfg.dataset_dir / "sample_marketing_requests.csv")
+        sample_result = container.service.plan_batch(sample_requests, fallback=False)
+        sample_plans = {plan.case_id: plan for plan in sample_result.plans}
+        quality_report = quality.compare_to_gold(
+            sample_plans,
+            quality.read_gold(cfg.dataset_dir / "sample_output.csv"),
+        )
+        quality_report.full_run = quality.summarize_plans(result.plans, requests)
+        quality_report.evaluator_passed = evaluator_passed
+        quality_report.evaluator_total = evaluator_total
+        quality_path = cfg.evaluation_dir / "quality_metrics.md"
+        quality.write_report(quality_report, quality_path, run_summary=quality_report.full_run)
+        print(f"Quality metrics -> {quality_path}")
     return 0

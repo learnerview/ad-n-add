@@ -281,13 +281,13 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
 
     @app.get("/v1/cases", tags=["cases"])
     def cases(_: None = Depends(authorize)):
-        return {"count": len(app_container.store.requests), "case_ids": [r.case_id for r in app_container.store.requests]}
+        case_ids = app_container.service.case_ids()
+        return {"count": len(case_ids), "case_ids": case_ids}
 
     @app.get("/v1/cases/{case_id}", response_model=CaseResponse, tags=["cases"])
     def case(case_id: str, _: None = Depends(authorize)):
-        request = app_container.store.requests_by_case.get(case_id)
-        if request is None:
-            raise UnknownCaseError(case_id)
+        view = app_container.service.case_view(case_id)
+        request = view.request
         return CaseResponse(
             case_id=request.case_id,
             campaign_id=request.campaign_id,
@@ -300,7 +300,7 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
             secondary_operator=request.secondary_operator,
             secondary_limit_pct=request.secondary_limit_pct,
             question=request.question,
-            brief=app_container.store.brief_for(request.campaign_id),
+            brief=view.brief,
         )
 
     @app.post("/v1/plans", response_model=PlanResponse, tags=["planning"])
@@ -310,9 +310,7 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
             raise RequestValidationError(
                 "case_id is required; an ad-hoc request needs a stored evidence context"
             )
-        base = app_container.store.requests_by_case.get(case_id)
-        if base is None:
-            raise UnknownCaseError(case_id)
+        base = app_container.service.base_request(case_id)
         request = payload.to_request(base)
         plan = app_container.service.plan(request)
         return _plan_response(plan)
@@ -322,11 +320,10 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
         found: list[DomainRequest] = []
         errors: list[CaseFailure] = []
         for case_id in payload.case_ids:
-            request = app_container.store.requests_by_case.get(case_id)
-            if request is None:
+            try:
+                found.append(app_container.service.base_request(case_id))
+            except UnknownCaseError:
                 errors.append(CaseFailure(case_id, "UnknownCaseError", "unknown case_id"))
-            else:
-                found.append(request)
         result = app_container.service.plan_batch(found, fallback=False)
         errors.extend(result.failures)
         return BatchPlanResponse(

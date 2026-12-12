@@ -69,6 +69,10 @@ def build_rationale(
                 f"settled, limit-compliant evidence."
             )
 
+    rejected = _rejected_sentence(bundle, allocations)
+    if rejected:
+        sentences.append(rejected)
+
     analyzed = [c for c in comparisons if c.get("status") == "analyzed"]
     proposed = [c for c in comparisons if c.get("status") == "proposed"]
     if analyzed:
@@ -97,3 +101,32 @@ def _cap_bound(bundle: EvidenceBundle, allocations: list[Allocation]) -> bool:
             return False
         total_cap += cap
     return total_cap <= bundle.request.budget_usd + 1e-9
+
+
+def _rejected_sentence(bundle: EvidenceBundle, allocations: list[Allocation]) -> str:
+    """Explain the closest rejected placements so citations and prose agree."""
+    allocated = {(a.ad_variant_id, a.scope_id) for a in allocations}
+    rejected = []
+    for cand in bundle.candidates:
+        if (cand.ad_id, cand.scope_id) in allocated:
+            continue
+        if cand.primary.status != Status.CONFIRMED:
+            continue
+        if cand.secondary.status == Status.CONFIRMED and cand.secondary.meets_limit is False:
+            reason = (
+                f"{cand.secondary.name} {cand.secondary.value:.2f}% misses the "
+                f"{bundle.request.secondary_limit_pct:g}% limit"
+            )
+        elif cand.secondary.status in (Status.PENDING, Status.PARTIAL_WINDOW):
+            reason = f"its {cand.secondary.name} report is {cand.secondary.status.value}"
+        elif cand.fundable:
+            reason = "the approved cap or remaining budget was exhausted"
+        else:
+            continue
+        scope = bundle.scopes_by_id.get(cand.scope_id)
+        region = scope.region if scope else cand.scope_id
+        rejected.append((cand.efficiency, f"{cand.ad_id} in {region} ({reason})"))
+    if not rejected:
+        return ""
+    rejected.sort(key=lambda item: (-item[0], item[1]))
+    return "Closest rejected alternatives: " + "; ".join(item[1] for item in rejected[:2]) + "."

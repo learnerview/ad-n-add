@@ -64,6 +64,7 @@ class DataStore:
         self.delivery_by_id: dict[str, Delivery] = {}
         self.deliveries_by_scope_ad: dict[tuple[str, str], list[Delivery]] = defaultdict(list)
         self.deliveries_by_scope: dict[str, list[Delivery]] = defaultdict(list)
+        self.deliveries_by_ad: dict[str, list[Delivery]] = defaultdict(list)
         self.outcomes_by_delivery: dict[str, list[OutcomeRow]] = defaultdict(list)
         self.secondary_by_delivery: dict[str, list[SecondaryRow]] = defaultdict(list)
         self.limits_by_scope_ad: dict[tuple[str, str], list[AdLimitRow]] = defaultdict(list)
@@ -165,6 +166,7 @@ class DataStore:
             self.delivery_by_id[d.delivery_id] = d
             self.deliveries_by_scope_ad[(d.scope_id, d.ad_id)].append(d)
             self.deliveries_by_scope[d.scope_id].append(d)
+            self.deliveries_by_ad[d.ad_id].append(d)
             self.delivery_scope[d.delivery_id] = d.scope_id
 
     def _load_outcomes(self) -> None:
@@ -246,6 +248,15 @@ class DataStore:
     def deliveries_for(self, scope_id: str, ad_id: str) -> list[Delivery]:
         return self.deliveries_by_scope_ad.get((scope_id, ad_id), [])
 
+    def deliveries_for_ad(self, ad_id: str) -> list[Delivery]:
+        return self.deliveries_by_ad.get(ad_id, [])
+
+    def delivery_for(self, delivery_id: str) -> Delivery | None:
+        return self.delivery_by_id.get(delivery_id)
+
+    def ad_for(self, ad_id: str) -> Ad | None:
+        return self.ad_by_id.get(ad_id)
+
     def outcomes_for(self, delivery_id: str) -> list[OutcomeRow]:
         return self.outcomes_by_delivery.get(delivery_id, [])
 
@@ -263,6 +274,9 @@ class DataStore:
 
     def brief_for(self, campaign_id: str) -> str:
         return self.briefs_by_campaign.get(campaign_id, "")
+
+    def media_path(self, relative_path: str) -> Path:
+        return self.dataset / relative_path
 
     def brand_for(self, campaign_id: str) -> str:
         return self.brand_by_campaign.get(campaign_id, "")

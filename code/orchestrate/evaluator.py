@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .domain import Plan, Status
 from .metrics import MetricEngine
-from .repositories import DataStore
+from .ports import EvidenceCatalog
 from .temporal import on_or_before
 
 EPS = 0.011
@@ -32,7 +32,7 @@ class CaseVerdict:
 
 
 class Evaluator:
-    def __init__(self, store: DataStore):
+    def __init__(self, store: EvidenceCatalog):
         self.store = store
         self.metrics = MetricEngine(store)
 

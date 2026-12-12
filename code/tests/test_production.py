@@ -14,6 +14,7 @@ from orchestrate.config import Config
 from orchestrate.infrastructure.container import build_container
 from orchestrate.infrastructure.dataset import readiness
 from orchestrate.io_utils import COLUMNS, write_output
+from orchestrate.ports import EvidenceCatalog, PlanBuilder
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -42,6 +43,33 @@ def test_completed_comparisons_are_attributed_correctly(container):
                 if len(arm["delivery_ids"]) > 1:
                     assert "pooled" in comparison["finding"], case_id
     assert analyzed >= 90
+
+
+def test_composition_uses_ports_and_service_case_boundary(container):
+    assert isinstance(container.store, EvidenceCatalog)
+    assert isinstance(container.pipeline, PlanBuilder)
+    assert "store" not in {field.name for field in dataclasses.fields(container.pipeline)}
+    view = container.service.case_view("case_01")
+    assert view.request.case_id == "case_01"
+    assert view.brief
+    with pytest.raises(UnknownCaseError):
+        container.service.case_view("case_missing")
+
+
+def test_plan_trace_contains_decision_audit(container):
+    plan = container.service.plan_case("case_01")
+    request = container.store.requests_by_case["case_01"]
+    audit = plan.trace["audit"]
+    assert audit["as_of"] == request.as_of
+    assert audit["budget_usd"] == round(request.budget_usd, 2)
+    assert audit["funded_placements"] == len(plan.allocations)
+    assert len(audit["allocations"]) == len(plan.allocations)
+    grades = audit["evidence_grade_counts"]
+    assert grades["A"] + grades["B"] + grades["C"] == len(plan.allocations)
+    for row in audit["allocations"]:
+        assert row["evidence_grade"] in ("A", "B", "C")
+        assert isinstance(row["risk_flags"], list)
+        assert row["support_counts"]["deliveries"] >= 1
 
 
 def test_service_rejects_unknown_and_invalid_requests(container):
@@ -132,6 +160,12 @@ def test_api_health_plan_batch_and_ad_hoc(container):
     with TestClient(app) as client:
         assert client.get("/healthz").json()["status"] == "ok"
         assert client.get("/readyz").json()["status"] == "ready"
+        cases = client.get("/v1/cases").json()
+        assert cases["count"] == len(container.service.case_ids())
+        case_view = client.get("/v1/cases/case_01")
+        assert case_view.status_code == 200
+        assert case_view.json()["brief"]
+        assert client.get("/v1/cases/missing").status_code == 404
 
         response = client.post("/v1/plans", json={"case_id": "case_01"})
         assert response.status_code == 200, response.text

@@ -14,14 +14,14 @@ from typing import Optional
 from .domain import Candidate, EvidenceBundle, Objective, Request
 from .intent import Intent
 from .metrics import MetricEngine
-from .repositories import DataStore
+from .ports import EvidenceCatalog
 from .temporal import on_or_before
 
 _CONTRIB_IN_REASON = re.compile(r"contribution\s+is\s+\$([0-9]+(?:\.[0-9]+)?)\s+per\s+qualifying", re.IGNORECASE)
 
 
 class EvidenceBuilder:
-    def __init__(self, store: DataStore, metrics: MetricEngine):
+    def __init__(self, store: EvidenceCatalog, metrics: MetricEngine):
         self.store = store
         self.metrics = metrics
 

@@ -1,12 +1,14 @@
 """Business-rule tests for the allocator, temporal cutoffs, and limits."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
-from orchestrate.allocator import select_allocator
+from orchestrate.allocator import DefaultAllocationPolicy
 from orchestrate.config import Config
+from orchestrate.creative import CreativeBuilder
 from orchestrate.evidence import EvidenceBuilder
 from orchestrate.intent import IntentParser
 from orchestrate.metrics import MetricEngine
@@ -24,7 +26,7 @@ def _run(store, case_id):
     request = store.requests_by_case[case_id]
     intent = IntentParser().parse(request)
     bundle = EvidenceBuilder(store, MetricEngine(store)).build(request, intent)
-    allocator = select_allocator(request, intent)
+    allocator = DefaultAllocationPolicy().select(request, intent)
     allocations, unallocated = allocator.allocate(bundle, intent)
     return request, intent, bundle, allocations, unallocated
 
@@ -88,7 +90,7 @@ def test_reservation_picks_at_most_one_full_block(store):
     )
     intent = IntentParser().parse(request)
     bundle = EvidenceBuilder(store, MetricEngine(store)).build(request, intent)
-    allocations, unallocated = select_allocator(request, intent).allocate(bundle, intent)
+    allocations, unallocated = DefaultAllocationPolicy().select(request, intent).allocate(bundle, intent)
     assert len(allocations) <= 1
     if allocations:
         assert abs(allocations[0].allocation_usd - request.budget_usd) < 0.011
@@ -103,3 +105,51 @@ def test_all_candidate_deliveries_respect_cutoff(store):
     for cand in bundle.candidates:
         for delivery_id in cand.delivery_ids:
             assert store.delivery_by_id[delivery_id].delivery_date <= request.as_of
+
+
+class _FakeLLM:
+    enabled = True
+
+    def __init__(self, payload):
+        self.payload = payload
+
+    def complete(self, system, user, json_mode=False):
+        return json.dumps(self.payload)
+
+
+def test_optional_model_can_rewrite_creative_prose_only(store):
+    request, intent, bundle, allocations, _ = _run_cached(store, "case_30")
+    baseline = CreativeBuilder(store).build(bundle, intent, allocations)[0]
+    model = _FakeLLM({
+        "proposed_change": "Test the primary copy with an explicit starter-test instruction.",
+        "reason": "This isolates the instruction while keeping the offer and CTA fixed.",
+    })
+    enhanced = CreativeBuilder(store, model).build(bundle, intent, allocations)[0]
+    assert enhanced["ad_variant_id"] == baseline["ad_variant_id"]
+    assert enhanced["element"] == baseline["element"]
+    assert enhanced["source_id"] == baseline["source_id"]
+    assert enhanced["reference"] == baseline["reference"]
+    assert enhanced["proposed_change"] != baseline["proposed_change"]
+
+
+def test_optional_model_hallucinated_numbers_are_rejected(store):
+    request, intent, bundle, allocations, _ = _run_cached(store, "case_30")
+    baseline = CreativeBuilder(store).build(bundle, intent, allocations)[0]
+    model = _FakeLLM({
+        "proposed_change": "Switch if the copy lifts conversion by 42%.",
+        "reason": "A 42% lift is decisive.",
+    })
+    enhanced = CreativeBuilder(store, model).build(bundle, intent, allocations)[0]
+    assert enhanced["proposed_change"] == baseline["proposed_change"]
+    assert enhanced["reason"] == baseline["reason"]
+
+
+def test_optional_model_unclosed_quote_is_rejected(store):
+    request, intent, bundle, allocations, _ = _run_cached(store, "case_30")
+    baseline = CreativeBuilder(store).build(bundle, intent, allocations)[0]
+    model = _FakeLLM({
+        "proposed_change": "Replace the copy with: 'Sign up today.",
+        "reason": "This isolates the instruction while holding the offer fixed.",
+    })
+    enhanced = CreativeBuilder(store, model).build(bundle, intent, allocations)[0]
+    assert enhanced["proposed_change"] == baseline["proposed_change"]

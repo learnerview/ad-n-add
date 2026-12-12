@@ -7,20 +7,21 @@ image descriptions; without it, copy and segment metrics drive the brief.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass
 from typing import Optional
 
 from .domain import Allocation, EvidenceBundle, Objective
-from .repositories import DataStore
+from .ports import EvidenceCatalog, ModelGateway
 from .temporal import on_or_before
 
 
 @dataclass
 class CreativeBuilder:
-    store: DataStore
-    llm: object | None = None
+    store: EvidenceCatalog
+    llm: ModelGateway | None = None
 
     def build(
         self,
@@ -49,6 +50,7 @@ class CreativeBuilder:
         else:
             rec = self._copy_rec(bundle, ad.ad_id, ad.ad_copy, ad.cta)
         if rec:
+            rec = self._model_enhance(bundle, ad, rec)
             recs.append(rec)
 
         if not recs and re.search(r"(new creative|creative concept)", bundle.request.question, re.IGNORECASE) and bundle.peer_ads:
@@ -96,8 +98,8 @@ class CreativeBuilder:
 
     def _matches(self, ad, surface: Optional[str], scope_ids: set[str]) -> bool:
         deliveries = [
-            d for d in self.store.delivery_by_id.values()
-            if d.ad_id == ad.ad_id and (not scope_ids or d.scope_id in scope_ids)
+            d for d in self.store.deliveries_for_ad(ad.ad_id)
+            if not scope_ids or d.scope_id in scope_ids
         ]
         if not deliveries:
             return False
@@ -111,6 +113,76 @@ class CreativeBuilder:
                 return True
             return any(self.store.segments_for(d.delivery_id) for d in deliveries)
         return True
+
+    # ------------------------------------------------------------------ model
+    def _model_enhance(self, bundle: EvidenceBundle, ad, rec: dict) -> dict:
+        """Let the optional model rewrite prose without changing the decision."""
+        if self.llm is None or not getattr(self.llm, "enabled", False):
+            return rec
+        payload = {
+            "question": bundle.request.question,
+            "ad_id": ad.ad_id,
+            "ad_copy": ad.ad_copy,
+            "cta": ad.cta,
+            "media_path": ad.media_path,
+            "objective": _primary_label(bundle.request),
+            "success_event": bundle.request.success_event.replace("_", " "),
+            "secondary_metric": bundle.request.secondary_metric.replace("_", " "),
+            "secondary_limit_pct": bundle.request.secondary_limit_pct,
+            "surface": rec.get("element"),
+            "reference": rec.get("reference"),
+            "current_change": rec.get("proposed_change"),
+            "current_reason": rec.get("reason"),
+        }
+        system = (
+            "Return ONLY a JSON object with exactly two string keys: proposed_change and "
+            "reason. Do not echo the input and do not include other keys. Rewrite the current "
+            "recommendation into a specific, testable creative test that is grounded in the "
+            "supplied ad and question. Keep the same ad, element, offer, audience, placement, "
+            "and measurement. Focus on the supplied element and do not propose a different "
+            "surface such as copy, image, or video. Use human-readable metric names; never "
+            "output snake_case or internal field names. Use the secondary metric only as a "
+            "guardrail: say you will monitor it or keep it within its limit; never compare "
+            "the primary metric to the secondary metric. When quoting replacement copy, "
+            "quote the complete sentence and close the quotation. Do not invent results, "
+            "prices, timestamps, durations, percentages, or thresholds. Do not include any "
+            "number unless it appears in the input. proposed_change must be one or two "
+            "sentences under 320 characters; reason must be under 240 characters."
+        )
+        text = self.llm.complete(system, json.dumps(payload, ensure_ascii=False), json_mode=True)
+        if not text:
+            return rec
+        try:
+            candidate = json.loads(text)
+        except (TypeError, ValueError):
+            candidate = None
+        if not isinstance(candidate, dict):
+            return rec
+        change = _clean_text(candidate.get("proposed_change"), 320)
+        reason = _clean_text(candidate.get("reason"), 240)
+        if len(change) < 20:
+            return rec
+        if not _numbers_grounded(change, payload) or not _numbers_grounded(reason, payload):
+            return rec
+        if "_" in change or "_" in reason:
+            return rec
+        if not _quotes_balanced(change) or not _quotes_balanced(reason):
+            return rec
+        if not _surface_grounded(rec.get("element", ""), change):
+            return rec
+        reference = str(rec.get("reference") or "")
+        if re.search(r"\d{2}:\d{2}", reference) and reference not in change:
+            return rec
+        known_ads = {ad.ad_id}
+        if re.findall(r"ad_\d+", change + " " + reason) and not set(
+            re.findall(r"ad_\d+", change + " " + reason)
+        ).issubset(known_ads):
+            return rec
+        updated = dict(rec)
+        updated["proposed_change"] = change
+        if len(reason) >= 10:
+            updated["reason"] = reason
+        return updated
 
     # ------------------------------------------------------------------ video
     def _video_rec(self, bundle: EvidenceBundle, ad_id: str, scope_id: Optional[str]) -> Optional[dict]:
@@ -137,9 +209,14 @@ class CreativeBuilder:
             f"Open with the {ref} segment; it drew {seg.cta_clicks} CTA clicks from "
             f"{seg.playbacks_at_start} playbacks at that point. Keep the offer and CTA fixed."
         )
+        element = (
+            "opening shot"
+            if re.search(r"opening\s+edit", request.question, re.IGNORECASE)
+            else "video opening"
+        )
         return {
             "ad_variant_id": ad_id,
-            "element": "video opening",
+            "element": element,
             "reference": ref,
             "proposed_change": proposed,
             "reason": (
@@ -155,17 +232,27 @@ class CreativeBuilder:
         desc = None
         if self.llm is not None and getattr(self.llm, "enabled", False):
             try:
-                desc = self.llm.describe_image(os.path.join(self.store.dataset, media_path), request.question)
+                desc = self.llm.describe_image(str(self.store.media_path(media_path)), request.question)
             except Exception:
                 desc = None
         reference = desc or f"The {os.path.basename(media_path)} product image."
-        change = (
-            "Test a variant that makes the featured product the hero and keeps the current offer text; "
-            f"measure {_primary_label(request)} against the {request.secondary_metric} limit."
+        cup_count = bool(
+            re.search(r"cup[^.]*\b(?:count|framing)\b|\b(?:count|framing)\b[^.]*cup", request.question, re.IGNORECASE)
         )
+        if cup_count:
+            change = (
+                "Test a variant that makes the cup count explicit while keeping the drink, background, "
+                f"and offer fixed; measure {_primary_label(request)} against the "
+                f"{request.secondary_metric} limit."
+            )
+        else:
+            change = (
+                "Test a variant that makes the featured product the hero and keeps the current offer text; "
+                f"measure {_primary_label(request)} against the {request.secondary_metric} limit."
+            )
         return {
             "ad_variant_id": ad_id,
-            "element": "product image",
+            "element": "cup count" if cup_count else "product image",
             "reference": _snippet(reference),
             "proposed_change": change,
             "reason": f"Current copy reads: \u201c{_snippet(ad_copy, 90)}\u201d with CTA {cta or 'none'}.",
@@ -187,7 +274,14 @@ class CreativeBuilder:
                 "delivery promise in one clear sentence; test it against the current copy in the same placement."
             )
         else:
-            element = "second sentence of the copy" if len(sentences) > 1 else "primary copy"
+            primary = bool(
+                re.search(r"\bprimary\s+copy\b|switch(?:ing)?\s+the\s+copy", request.question, re.IGNORECASE)
+            )
+            element = (
+                "primary copy"
+                if primary
+                else ("second sentence of the copy" if len(sentences) > 1 else "primary copy")
+            )
             change = (
                 "Rewrite the charge so the next step is explicit in one sentence, then test it against the "
                 "current copy while holding the audience, placement, and offer fixed."
@@ -237,3 +331,47 @@ def _fmt_ms(ms: int) -> str:
 def _snippet(text: str, limit: int = 180) -> str:
     text = (text or "").strip().replace("\n", " ")
     return text if len(text) <= limit else text[: limit - 1] + "\u2026"
+
+
+def _clean_text(value, limit: int) -> str:
+    text = re.sub(r"\s+", " ", str(value or "")).strip().strip('"').strip("'")
+    if "http://" in text.lower() or "https://" in text.lower():
+        return ""
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "\u2026"
+
+
+def _quotes_balanced(text: str) -> bool:
+    if text.count('"') % 2 or text.count("\u201c") != text.count("\u201d"):
+        return False
+    if ": '" in text and text.count("'") % 2:
+        return False
+    return True
+
+
+def _surface_grounded(element: str, text: str) -> bool:
+    element = (element or "").lower()
+    text = (text or "").lower()
+    if any(term in element for term in ("copy", "sentence", "message")):
+        return not re.search(r"\b(image|video|still|shot)\b", text)
+    if "image" in element or "cup count" in element:
+        return not re.search(r"\b(copy|video|opening|shot)\b", text)
+    if "video" in element or "opening" in element:
+        return not re.search(r"\b(copy|image|still)\b", text)
+    return True
+
+
+def _numbers_grounded(text: str, payload) -> bool:
+    allowed: set[str] = set()
+
+    def collect(value) -> None:
+        if isinstance(value, dict):
+            for item in value.values():
+                collect(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                collect(item)
+        else:
+            allowed.update(re.findall(r"\d+(?:\.\d+)?", str(value or "")))
+
+    collect(payload)
+    return all(token in allowed for token in re.findall(r"\d+(?:\.\d+)?", text or ""))

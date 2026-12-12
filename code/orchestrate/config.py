@@ -15,6 +15,26 @@ def _default_repo_root() -> Path:
     return Path(__file__).resolve().parent.parent.parent
 
 
+def _load_dotenv(root: Path) -> None:
+    """Load local, untracked settings without overriding the process environment."""
+    path = root / ".env"
+    if not path.exists():
+        return
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
 @dataclass(frozen=True)
 class LLMConfig:
     enabled: bool = False
@@ -99,6 +119,7 @@ class Config:
     @classmethod
     def load(cls, repo_root: Path | None = None) -> "Config":
         root = (Path(repo_root) if repo_root else _default_repo_root()).resolve()
+        _load_dotenv(root)
         return cls(
             repo_root=root,
             dataset_dir=_env_path("ORCHESTRATE_DATASET_DIR", root / "dataset", root).resolve(),

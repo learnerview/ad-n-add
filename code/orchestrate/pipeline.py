@@ -3,41 +3,43 @@
 Execution order is fixed: parse intent -> build evidence -> allocate -> metrics
 -> creative -> comparisons -> references -> rationale. Allocation cannot see the
 narrative layer, and the narrative cannot change the numbers.
+
+The pipeline depends on narrow ports only; the composition root selects the
+concrete planners, readers, and allocator policy.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .allocator import select_allocator
-from .comparisons import ComparisonBuilder
-from .creative import CreativeBuilder
+from .decision_audit import build_decision_audit
 from .domain import Allocation, EvidenceBundle, Plan, Request
-from .evidence import EvidenceBuilder
-from .intent import IntentParser
-from .metrics import MetricEngine
+from .grounding import assert_grounded
+from .ports import (
+    AllocationPolicy,
+    ComparisonBuilderPort,
+    CreativeBuilderPort,
+    EvidenceBuilderPort,
+    EvidenceRefBuilderPort,
+    IntentParserPort,
+)
 from .rationale import build_rationale
-from .refs import EvidenceRefBuilder
-from .repositories import DataStore
 
 
-@dataclass
+@dataclass(frozen=True)
 class AgentPipeline:
-    store: DataStore
-    llm: object | None = None
-
-    def __post_init__(self) -> None:
-        self.metrics = MetricEngine(self.store)
-        self.intent_parser = IntentParser()
-        self.evidence_builder = EvidenceBuilder(self.store, self.metrics)
-        self.creative_builder = CreativeBuilder(self.store, self.llm)
-        self.comparison_builder = ComparisonBuilder(self.store, self.metrics)
-        self.ref_builder = EvidenceRefBuilder(self.store)
+    intent_parser: IntentParserPort
+    evidence_builder: EvidenceBuilderPort
+    allocation_policy: AllocationPolicy
+    creative_builder: CreativeBuilderPort
+    comparison_builder: ComparisonBuilderPort
+    ref_builder: EvidenceRefBuilderPort
+    model_enabled: bool = False
 
     def run(self, request: Request) -> Plan:
         intent = self.intent_parser.parse(request)
         bundle = self.evidence_builder.build(request, intent)
 
-        allocator = select_allocator(request, intent)
+        allocator = self.allocation_policy.select(request, intent)
         allocations, unallocated = allocator.allocate(bundle, intent)
 
         creative = self.creative_builder.build(bundle, intent, allocations)
@@ -45,6 +47,8 @@ class AgentPipeline:
         decision_metrics = self._decision_metrics(bundle, allocations, intent)
         evidence_refs = self.ref_builder.build(bundle, allocations, comparisons, creative)
         rationale = build_rationale(bundle, allocations, unallocated, comparisons, creative)
+        assert_grounded(bundle, allocations, comparisons, creative, evidence_refs, rationale)
+        audit = build_decision_audit(bundle, allocations, unallocated, comparisons)
 
         return Plan(
             case_id=request.case_id,
@@ -60,7 +64,8 @@ class AgentPipeline:
                 "candidates": len(bundle.candidates),
                 "eligible_scopes": [s.scope_id for s in bundle.eligible_scopes],
                 "allocated": [(a.ad_variant_id, a.scope_id, a.allocation_usd) for a in allocations],
-                "model_enabled": bool(getattr(self.llm, "enabled", False)),
+                "model_enabled": self.model_enabled,
+                "audit": audit,
             },
         )
 

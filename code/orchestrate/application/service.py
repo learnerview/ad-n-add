@@ -23,6 +23,14 @@ class UnknownCaseError(KeyError):
 
 
 @dataclass(frozen=True)
+class CaseView:
+    """Application-level case description; transport models stay in interfaces."""
+
+    request: Request
+    brief: str
+
+
+@dataclass(frozen=True)
 class CaseFailure:
     case_id: str
     error_type: str
@@ -67,11 +75,27 @@ class PlanningService:
         return plan
 
     def plan_case(self, case_id: str) -> Plan:
+        return self.plan(self.base_request(case_id))
+
+    def case_ids(self) -> list[str]:
+        return [request.case_id for request in self.catalog.requests]
+
+    def scored_requests(self) -> list[Request]:
+        return list(self.catalog.requests)
+
+    def base_request(self, case_id: str) -> Request:
         key = (case_id or "").strip()
         request = self.catalog.requests_by_case.get(key)
         if request is None:
             raise UnknownCaseError(key)
-        return self.plan(request)
+        return request
+
+    def case_view(self, case_id: str) -> CaseView:
+        request = self.base_request(case_id)
+        return CaseView(
+            request=request,
+            brief=self.catalog.brief_for(request.campaign_id),
+        )
 
     def plan_batch(
         self,

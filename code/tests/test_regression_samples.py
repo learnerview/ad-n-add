@@ -13,9 +13,8 @@ from pathlib import Path
 import pytest
 
 from orchestrate.config import Config
+from orchestrate.infrastructure.container import build_container
 from orchestrate.io_utils import read_requests
-from orchestrate.pipeline import AgentPipeline
-from orchestrate.repositories import DataStore
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -23,12 +22,11 @@ ROOT = Path(__file__).resolve().parents[2]
 @pytest.fixture(scope="module")
 def context():
     cfg = Config.load(ROOT)
-    store = DataStore(cfg)
-    pipeline = AgentPipeline(store, llm=None)
+    container = build_container(cfg, enable_llm=False)
     requests = read_requests(cfg.dataset_dir / "sample_marketing_requests.csv")
     with open(cfg.dataset_dir / "sample_output.csv", newline="", encoding="utf-8-sig") as fh:
         gold = {row["case_id"]: row for row in csv.DictReader(fh)}
-    plans = {r.case_id: pipeline.run(r) for r in requests}
+    plans = {r.case_id: container.pipeline.run(r) for r in requests}
     return plans, gold
 
 

@@ -93,9 +93,13 @@ class LLMClient:
         }
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
+        if self.cfg.provider == "groq":
+            payload["max_tokens"] = 500
+            payload["reasoning_effort"] = "low"
         data = self._post(url, payload, {"Authorization": f"Bearer {self.cfg.api_key}"})
         usage = data.get("usage", {})
-        self.tracker.record("openai", self.cfg.model, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0))
+        provider = "groq" if self.cfg.provider == "groq" else "openai"
+        self.tracker.record(provider, self.cfg.model, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0))
         return (data.get("choices") or [{}])[0].get("message", {}).get("content")
 
     def _gemini(self, system: str, user: str, json_mode: bool, image=None) -> str | None:
@@ -146,6 +150,8 @@ class LLMClient:
         body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(url, data=body, method="POST")
         req.add_header("Content-Type", "application/json")
+        req.add_header("Accept", "application/json")
+        req.add_header("User-Agent", "orchestrate-campaign-planner/1.0")
         for k, v in headers.items():
             req.add_header(k, v)
         last = None

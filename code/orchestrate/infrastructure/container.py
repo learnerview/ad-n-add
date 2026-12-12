@@ -10,11 +10,18 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from ..allocator import DefaultAllocationPolicy
 from ..application.service import PlanningService
+from ..comparisons import ComparisonBuilder
 from ..config import Config
+from ..creative import CreativeBuilder
 from ..evaluator import Evaluator
+from ..evidence import EvidenceBuilder
+from ..intent import IntentParser
 from ..llm import LLMClient
+from ..metrics import MetricEngine
 from ..pipeline import AgentPipeline
+from ..refs import EvidenceRefBuilder
 from ..repositories import DataStore
 from ..usage import TokenTracker
 from .dataset import readiness
@@ -61,7 +68,16 @@ def build_container(config: Config | None = None, *, enable_llm: bool = True) ->
     store = DataStore(cfg)
     tracker = TokenTracker()
     llm = LLMClient(cfg.llm, tracker) if enable_llm else None
-    pipeline = AgentPipeline(store, llm=llm)
+    metrics = MetricEngine(store)
+    pipeline = AgentPipeline(
+        intent_parser=IntentParser(),
+        evidence_builder=EvidenceBuilder(store, metrics),
+        allocation_policy=DefaultAllocationPolicy(),
+        creative_builder=CreativeBuilder(store, llm),
+        comparison_builder=ComparisonBuilder(store, metrics),
+        ref_builder=EvidenceRefBuilder(store),
+        model_enabled=bool(getattr(llm, "enabled", False)),
+    )
     evaluator = Evaluator(store)
     service = PlanningService(
         builder=pipeline,

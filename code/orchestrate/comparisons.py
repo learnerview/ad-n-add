@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from .domain import Allocation, EvidenceBundle, Objective
 from .metrics import MetricEngine
-from .repositories import DataStore
+from .ports import EvidenceCatalog
 from .temporal import on_or_before
 
 _PRIMARY_LABEL = {
@@ -24,7 +24,7 @@ _PRIMARY_LABEL = {
 
 @dataclass
 class ComparisonBuilder:
-    store: DataStore
+    store: EvidenceCatalog
     metrics: MetricEngine
 
     def build(
@@ -79,11 +79,15 @@ class ComparisonBuilder:
         delivery_ids = sorted(
             delivery_ids,
             key=lambda d: (
-                self.store.delivery_by_id[d].delivery_date if d in self.store.delivery_by_id else "",
+                self.store.delivery_for(d).delivery_date if self.store.delivery_for(d) else "",
                 d,
             ),
         )
-        spend = sum(float(self.store.delivery_by_id[d].spend_usd) for d in delivery_ids if d in self.store.delivery_by_id)
+        spend = sum(
+            float(delivery.spend_usd)
+            for delivery in (self.store.delivery_for(d) for d in delivery_ids)
+            if delivery is not None
+        )
         outcomes, status, _ = self.metrics.outcomes(request, delivery_ids)
         contribution = self._arm_contribution(bundle, delivery_ids)
         primary = self.metrics.primary(request, spend, outcomes, status, contribution)
@@ -108,7 +112,7 @@ class ComparisonBuilder:
         if request.outcome_value_usd is not None:
             return request.outcome_value_usd
         for did in delivery_ids:
-            d = self.store.delivery_by_id.get(did)
+            d = self.store.delivery_for(did)
             if not d:
                 continue
             for row in self.store.limits_for(d.scope_id, d.ad_id):
@@ -122,8 +126,8 @@ class ComparisonBuilder:
     def _arm_label(self, delivery_ids: list[str], arm_id: str) -> str:
         media: list[str] = []
         for did in delivery_ids:
-            d = self.store.delivery_by_id.get(did)
-            ad = self.store.ad_by_id.get(d.ad_id) if d else None
+            d = self.store.delivery_for(did)
+            ad = self.store.ad_for(d.ad_id) if d else None
             if ad and ad.media_path:
                 media.extend(
                     p.strip().lower()

@@ -8,12 +8,12 @@ from __future__ import annotations
 from typing import Optional
 
 from .domain import MetricValue, Objective, Request, Status, Unit
-from .repositories import DataStore
+from .ports import EvidenceCatalog
 from .temporal import after, on_or_before, parse_date
 
 
 class MetricEngine:
-    def __init__(self, store: DataStore):
+    def __init__(self, store: EvidenceCatalog):
         self.store = store
 
     # ------------------------------------------------------------- outcomes
