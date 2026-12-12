@@ -24,3 +24,10 @@ node_modules/
 # OS
 .DS_Store
 Thumbs.db
+
+# Staged submission material
+agent-trace/
+submission-stage/
+submission-stage-verify/
+sample_generated.csv
+.cache/
