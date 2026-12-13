@@ -15,6 +15,7 @@ on the supplied features. It is not yet wired into allocation.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import platform
 from datetime import datetime, timezone
@@ -542,6 +543,23 @@ def train_and_evaluate(
 
     metadata = {
         "model_version": MODEL_VERSION,
+        "artifact_schema_version": "2",
+        "dataset_fingerprint": _fingerprint_files(
+            sorted(Path(dataset_dir).glob("*.csv"))
+        ),
+        "code_fingerprint": _fingerprint_files(
+            sorted(Path(__file__).resolve().parent.glob("*.py"))
+        ),
+        "training_frame_fingerprint": hashlib.sha256(
+            json.dumps(
+                {
+                    "columns": list(frame.columns),
+                    "rows": int(len(frame)),
+                    "deliveries": int(frame["delivery_id"].nunique()) if "delivery_id" in frame else None,
+                },
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest(),
         "selected_model": selected_model,
         "target": TARGET_OUTCOME,
         "secondary_target": TARGET_SECONDARY_PASS,
@@ -579,6 +597,7 @@ def train_and_evaluate(
             "uses realised delivery spend and engagement; not available before delivery",
             "no within-cell spend variation",
             "30 synthetic campaigns",
+            "post-delivery features make this unsuitable for pre-decision allocation",
             "not wired into allocation or financial decisions",
         ],
     }
@@ -598,6 +617,15 @@ def train_and_evaluate(
     if report_path is not None:
         write_report(Path(report_path), metadata, metrics)
     return metadata, metrics
+
+
+def _fingerprint_files(paths: list[Path]) -> str:
+    digest = hashlib.sha256()
+    for path in paths:
+        if path.is_file():
+            digest.update(path.name.encode("utf-8"))
+            digest.update(path.read_bytes())
+    return digest.hexdigest()
 
 
 def main() -> None:

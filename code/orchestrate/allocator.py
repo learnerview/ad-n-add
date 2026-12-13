@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from .domain import Allocation, EvidenceBundle, Objective, Request
 from .intent import Intent
+from .optimizer import ConstrainedAllocationOptimizer
 
 
 def _amt(value: float) -> float:
@@ -18,33 +19,18 @@ def _amt(value: float) -> float:
 
 @dataclass
 class GreedyAllocator:
-    """Fill the most efficient eligible placements first, respecting caps."""
+    """Exact continuous optimizer used by the default policy.
+
+    The historical name is retained for compatibility. The underlying solver
+    proves optimality for the supplied continuous caps; it is not a
+    first-fit heuristic even though the allocation order is greedy.
+    """
+
+    optimizer: ConstrainedAllocationOptimizer = ConstrainedAllocationOptimizer()
 
     def allocate(self, bundle: EvidenceBundle, intent: Intent) -> tuple[list[Allocation], float]:
-        request = bundle.request
-        budget = float(request.budget_usd)
-        candidates = [c for c in bundle.candidates if c.fundable]
-        if request.objective == Objective.NET_VALUE:
-            candidates = [c for c in candidates if c.efficiency > 0]
-        candidates.sort(key=lambda c: (-c.efficiency, c.ad_id, c.scope_id))
-
-        scope_remaining: dict[str, float] = {}
-        allocated: list[Allocation] = []
-        remaining = budget
-        for c in candidates:
-            scope = bundle.scopes_by_id.get(c.scope_id)
-            if c.scope_id not in scope_remaining:
-                cap = scope.max_spend_usd if scope and scope.max_spend_usd is not None else float("inf")
-                scope_remaining[c.scope_id] = cap
-            cap = c.cap_usd if c.cap_usd is not None else float("inf")
-            amount = _amt(min(cap, scope_remaining[c.scope_id], remaining))
-            if amount <= 0:
-                continue
-            allocated.append(Allocation(c.ad_id, c.scope_id, amount))
-            remaining = _amt(remaining - amount)
-            scope_remaining[c.scope_id] = _amt(scope_remaining[c.scope_id] - amount) \
-                if scope_remaining[c.scope_id] != float("inf") else float("inf")
-        return allocated, _amt(remaining)
+        solution = self.optimizer.solve(bundle, intent)
+        return solution.allocations, solution.unallocated_usd
 
 
 @dataclass

@@ -294,6 +294,9 @@ class Evaluator:
                     if recorded != reported:
                         v.issues.append(f"comparison {comparison_id} arm mismatch")
                         v.reasoning = "fail"
+                    self._check_analyzed_results(
+                        v, request, comp, comparison_id, analysed[comparison_id]
+                    )
             else:
                 if not str(comp.get("decision_rule") or "").strip():
                     v.issues.append("proposed comparison missing decision_rule")
@@ -430,6 +433,127 @@ class Evaluator:
             v.issues.append(f"{ad_id}/{scope_id} secondary limit flag mismatch")
             v.reasoning = "fail"
 
+    def _check_analyzed_results(self, v, request, comp, comparison_id, rows) -> None:
+        results = comp.get("arm_results")
+        if not isinstance(results, list) or not results:
+            v.issues.append(f"comparison {comparison_id} missing arm_results")
+            v.reasoning = "fail"
+            return
+        by_arm: dict[str, list] = defaultdict(list)
+        for row in rows:
+            by_arm[row.arm_id].append(row)
+        seen: set[str] = set()
+        for result in results:
+            if not isinstance(result, dict):
+                v.issues.append(f"comparison {comparison_id} arm result is not an object")
+                v.reasoning = "fail"
+                continue
+            arm_id = str(result.get("arm_id") or "")
+            if arm_id in seen:
+                v.issues.append(f"comparison {comparison_id} duplicate arm result {arm_id}")
+                v.reasoning = "fail"
+                continue
+            seen.add(arm_id)
+            if arm_id not in by_arm:
+                v.issues.append(f"comparison {comparison_id} reports unknown arm {arm_id}")
+                v.reasoning = "fail"
+                continue
+            if not str(result.get("label") or "").strip():
+                v.issues.append(f"comparison {comparison_id} arm {arm_id} has no label")
+                v.reasoning = "fail"
+            eligible_ids = sorted(row.delivery_id for row in by_arm[arm_id])
+            reported_ids = result.get("delivery_ids")
+            if not _string_list(reported_ids) or sorted(reported_ids) != eligible_ids:
+                v.issues.append(f"comparison {comparison_id} arm {arm_id} deliveries mismatch")
+                v.reasoning = "fail"
+                continue
+            spend = sum(
+                float(delivery.spend_usd or 0.0)
+                for delivery in (self.store.delivery_for(did) for did in eligible_ids)
+                if delivery is not None
+            )
+            outcomes, status, _ = self._raw_outcomes(request, eligible_ids)
+            secondary, num, den, _ = self._raw_secondary(request, eligible_ids)
+            first = self.store.delivery_for(eligible_ids[0]) if eligible_ids else None
+            contribution = self._contribution(
+                request,
+                first.scope_id if first is not None else "",
+                first.ad_id if first is not None else "",
+            )
+            expected = self._expected_primary(request, spend, outcomes, status, contribution)
+            if not _close(result.get("spend_usd"), round(spend, 2), 0.02):
+                v.issues.append(f"comparison {comparison_id} arm {arm_id} spend mismatch")
+                v.reasoning = "fail"
+            if not _same_count(result.get("qualifying_outcomes"), outcomes):
+                v.issues.append(f"comparison {comparison_id} arm {arm_id} outcomes mismatch")
+                v.reasoning = "fail"
+            primary = result.get("primary")
+            if not isinstance(primary, dict):
+                v.issues.append(f"comparison {comparison_id} arm {arm_id} missing primary")
+                v.reasoning = "fail"
+            else:
+                for name, want in (
+                    ("name", expected.name),
+                    ("unit", expected.unit.value),
+                    ("status", expected.status.value),
+                ):
+                    if primary.get(name) != want:
+                        v.issues.append(
+                            f"comparison {comparison_id} arm {arm_id} primary {name} mismatch"
+                        )
+                        v.reasoning = "fail"
+                if not _same_value(primary.get("value"), expected.value):
+                    v.issues.append(f"comparison {comparison_id} arm {arm_id} primary value mismatch")
+                    v.reasoning = "fail"
+            sec = result.get("secondary")
+            if not isinstance(sec, dict):
+                v.issues.append(f"comparison {comparison_id} arm {arm_id} missing secondary")
+                v.reasoning = "fail"
+            else:
+                if sec.get("status") != secondary.status.value:
+                    v.issues.append(f"comparison {comparison_id} arm {arm_id} secondary status mismatch")
+                    v.reasoning = "fail"
+                if not _same_value(sec.get("value"), secondary.value):
+                    v.issues.append(f"comparison {comparison_id} arm {arm_id} secondary value mismatch")
+                    v.reasoning = "fail"
+                if sec.get("meets_limit") != secondary.meets_limit:
+                    v.issues.append(f"comparison {comparison_id} arm {arm_id} secondary limit mismatch")
+                    v.reasoning = "fail"
+            if not _same_count(result.get("secondary_numerator"), num):
+                v.issues.append(f"comparison {comparison_id} arm {arm_id} secondary numerator mismatch")
+                v.reasoning = "fail"
+            if not _same_count(result.get("secondary_denominator"), den):
+                v.issues.append(f"comparison {comparison_id} arm {arm_id} secondary denominator mismatch")
+                v.reasoning = "fail"
+        missing = sorted(set(by_arm) - seen)
+        if missing:
+            v.issues.append(f"comparison {comparison_id} missing arm results {', '.join(missing)}")
+            v.reasoning = "fail"
+
+        difference = comp.get("experiment_difference")
+        if difference is not None:
+            if not isinstance(difference, dict):
+                v.issues.append(f"comparison {comparison_id} experiment_difference is not an object")
+                v.reasoning = "fail"
+                return
+            if difference.get("comparison_id") != comparison_id:
+                v.issues.append(f"comparison {comparison_id} experiment difference id mismatch")
+                v.reasoning = "fail"
+            if sorted({difference.get("arm_a"), difference.get("arm_b")}) != sorted(by_arm):
+                v.issues.append(f"comparison {comparison_id} experiment difference arms mismatch")
+                v.reasoning = "fail"
+            if difference.get("randomization_status") not in ("randomized", "compromised", "unknown"):
+                v.issues.append(f"comparison {comparison_id} invalid randomization status")
+                v.reasoning = "fail"
+            for field in ("changed_dimensions", "held_fixed_dimensions", "unknown_dimensions", "limitations"):
+                if not _string_list(difference.get(field)):
+                    v.issues.append(f"comparison {comparison_id} experiment {field} must be strings")
+                    v.reasoning = "fail"
+            text = str(difference.get("practical_significance") or "").lower()
+            if any(word in text for word in ("significant", "proven", "guaranteed")):
+                v.issues.append(f"comparison {comparison_id} overstates experiment certainty")
+                v.reasoning = "fail"
+
     def _check_proposed_cost(self, v: CaseVerdict, comp: dict, unallocated, request) -> None:
         estimated = comp.get("estimated_cost_usd")
         available = comp.get("available_for_test_usd")
@@ -454,20 +578,75 @@ class Evaluator:
                 if fits != expected:
                     v.issues.append("fits_budget does not match test cost")
                     v.reasoning = "fail"
+        intent = self._intent_parser.parse(request)
+        if intent.per_arm_usd is not None and _is_number(estimated):
+            expected_cost = round(2 * float(intent.per_arm_usd) + float(intent.one_time_fee_usd or 0.0), 2)
+            if not _close(estimated, expected_cost, 0.02):
+                v.issues.append("proposed test cost does not match quoted per-arm price")
+                v.reasoning = "fail"
+
+        test_date = parse_flexible_date(comp.get("test_deadline"))
+        as_of = parse_flexible_date(request.as_of)
+        decision_date = parse_flexible_date(comp.get("decision_deadline") or request.decision_deadline)
+        kind = comp.get("test_deadline_kind") or intent.test_deadline_kind
+        expected_timing = None
+        if test_date is not None and as_of is not None:
+            if kind != "result" and decision_date is not None:
+                expected_timing = as_of <= test_date <= decision_date
+            elif kind == "result":
+                target = None
+                for arm_text in comp.get("arms") or []:
+                    match = re.search(r"\b(ad_[A-Za-z0-9_-]+)\b", str(arm_text))
+                    if match:
+                        target = match.group(1)
+                        break
+                days = self._reporting_days(request, target) if target else None
+                if days is not None:
+                    expected_timing = (test_date - as_of).days >= days
+                    required = comp.get("required_reporting_days")
+                    if not _same_count(required, days):
+                        v.issues.append("required_reporting_days does not match source windows")
+                        v.reasoning = "fail"
+        if "fits_deadline" in comp:
+            feasible = comp.get("fits_deadline")
+            if not isinstance(feasible, bool):
+                v.issues.append("fits_deadline must be boolean")
+                v.reasoning = "fail"
+            elif expected_timing is not None and feasible != expected_timing:
+                v.issues.append("fits_deadline does not match deadlines")
+                v.reasoning = "fail"
+            status = comp.get("timing_status")
+            if status is not None and status not in (
+                "feasible", "infeasible", "start_feasible", "start_infeasible", "start_only", "unknown"
+            ):
+                v.issues.append("invalid timing_status")
+                v.reasoning = "fail"
         if "timing_feasible" in comp:
             feasible = comp.get("timing_feasible")
             if not isinstance(feasible, bool):
                 v.issues.append("timing_feasible must be boolean")
                 v.reasoning = "fail"
-            else:
-                test_date = parse_flexible_date(comp.get("test_deadline"))
-                as_of = parse_flexible_date(request.as_of)
-                decision_date = parse_flexible_date(comp.get("decision_deadline"))
-                if test_date and as_of and decision_date:
-                    expected = as_of <= test_date <= decision_date
-                    if feasible != expected:
-                        v.issues.append("timing_feasible does not match deadlines")
-                        v.reasoning = "fail"
+            elif expected_timing is not None and feasible != expected_timing:
+                v.issues.append("timing_feasible does not match deadlines")
+                v.reasoning = "fail"
+
+    def _reporting_days(self, request, ad_id: str | None) -> int | None:
+        if not ad_id:
+            return None
+        windows: set[int] = set()
+        for scope in self.store.scopes_for(request.case_id):
+            for delivery in self.store.deliveries_for(scope.scope_id, ad_id):
+                if not on_or_before(delivery.delivery_date, request.as_of):
+                    continue
+                rows = [
+                    row for row in self.store.secondary_for(delivery.delivery_id)
+                    if row.metric == request.secondary_metric
+                    and on_or_before(row.reported_on, request.as_of)
+                ]
+                rows.sort(key=lambda row: parse_date(row.reported_on), reverse=True)
+                if rows and rows[0].window_days:
+                    windows.add(int(rows[0].window_days))
+        return next(iter(windows)) if len(windows) == 1 else None
 
     # --------------------------------------------------------------- evidence
     def _candidate_keys(self, request) -> set[tuple[str, str]]:
@@ -590,6 +769,7 @@ class Evaluator:
         pending = False
         saw_report = False
         report_ids: list[str] = []
+        windows: set[int] = set()
         for delivery_id in delivery_ids:
             rows = [
                 row
@@ -605,6 +785,8 @@ class Evaluator:
             row = rows[0]
             saw_report = True
             report_ids.append(row.report_id)
+            if row.window_days:
+                windows.add(int(row.window_days))
             if (
                 row.numerator is None
                 or row.denominator in (None, 0)
@@ -615,6 +797,8 @@ class Evaluator:
                 numerator += int(row.numerator)
                 denominator += int(row.denominator)
         if not saw_report:
+            status = Status.UNAVAILABLE
+        elif len(windows) > 1:
             status = Status.UNAVAILABLE
         elif pending and denominator == 0:
             status = Status.PENDING

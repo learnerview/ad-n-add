@@ -8,12 +8,13 @@ image descriptions; without it, copy and segment metrics drive the brief.
 from __future__ import annotations
 
 import json
-import os
 import re
 from dataclasses import dataclass
 from typing import Optional
 
 from .domain import Allocation, EvidenceBundle, Objective
+from .media import has_surface, media_basename, media_label, media_paths, media_surfaces, preferred_media
+from .media_inspection import MediaInspector
 from .ports import EvidenceCatalog, ModelGateway
 from .temporal import on_or_before
 
@@ -22,6 +23,11 @@ from .temporal import on_or_before
 class CreativeBuilder:
     store: EvidenceCatalog
     llm: ModelGateway | None = None
+    inspector: MediaInspector | None = None
+
+    def __post_init__(self) -> None:
+        if self.inspector is None:
+            self.inspector = MediaInspector(self.store, self.llm)
 
     def build(
         self,
@@ -31,25 +37,28 @@ class CreativeBuilder:
     ) -> list[dict]:
         if not intent.needs_creative:
             return []
+        if self._peer_requested(bundle.request.question) and bundle.peer_ads:
+            return [self._peer_rec(bundle)]
         surface = self._surface(bundle.request.question)
         ad, scope_id = self._focus(bundle, intent, allocations, surface)
         if ad is None:
             return []
         surface = self._resolve_surface(ad, surface)
         recs: list[dict] = []
-        media = (ad.media_path or "").lower()
         if surface == "video":
             rec = self._video_rec(bundle, ad.ad_id, scope_id)
         elif surface == "image":
             rec = self._image_rec(bundle, ad.ad_id, ad.media_path, ad.ad_copy, ad.cta)
         elif surface in ("copy", "delivery"):
             rec = self._copy_rec(bundle, ad.ad_id, ad.ad_copy, ad.cta)
-        elif media.endswith(".mp4"):
-            rec = self._video_rec(bundle, ad.ad_id, scope_id)
-        elif media.endswith((".jpg", ".jpeg", ".png")):
-            rec = self._image_rec(bundle, ad.ad_id, ad.media_path, ad.ad_copy, ad.cta)
         else:
-            rec = self._copy_rec(bundle, ad.ad_id, ad.ad_copy, ad.cta)
+            available = media_surfaces(ad.media_path)
+            if "video" in available:
+                rec = self._video_rec(bundle, ad.ad_id, scope_id)
+            elif "image" in available:
+                rec = self._image_rec(bundle, ad.ad_id, ad.media_path, ad.ad_copy, ad.cta)
+            else:
+                rec = self._copy_rec(bundle, ad.ad_id, ad.ad_copy, ad.cta)
         if rec:
             rec = self._model_enhance(bundle, ad, rec)
             recs.append(rec)
@@ -64,23 +73,21 @@ class CreativeBuilder:
         low = question.lower()
         if re.search(r"delivery[\s-]?(?:message|copy)", low):
             return "delivery"
-        if re.search(r"(opening|shot|scene|frame|video)", low):
+        if re.search(r"\b(opening[- ]copy|earlier\s+prompt|script|earlier\s+cue|first[- ]order\s+cue|cue\s+earlier|appear\s+before|shown\s+before|first\s+line|opening\s+line)\b", low):
+            return "copy"
+        if re.search(r"(?:cost[- ]ownership|concrete|clearer)[^.]{0,60}\bexample\b", low):
+            return "copy"
+        if re.search(r"(opening|shot|scene|frame|video|footage|clips?|montage|cuts?)\b", low):
             return "video"
-        if re.search(r"\b(still|image|photo|visual|poster)\b", low):
+        if re.search(r"\b(still|image|photo|visual|poster|packshot|product\s+shot)\b", low):
             return "image"
-        if re.search(r"\b(sentence|copy|message|headline|cta|call to action|framing|wording)\b", low):
+        if re.search(r"\b(sentence|copy|message|headline|cta|call to action|framing|wording|cue|instructions?|prompt)\b", low):
             return "copy"
         return None
 
     @staticmethod
     def _media_surfaces(ad) -> set[str]:
-        media = (ad.media_path or "").lower()
-        surfaces: set[str] = set()
-        if media.endswith((".mp4", ".mov", ".m4v", ".webm")):
-            surfaces.add("video")
-        if media.endswith((".jpg", ".jpeg", ".png", ".gif", ".webp")):
-            surfaces.add("image")
-        return surfaces
+        return media_surfaces(ad.media_path)
 
     def _resolve_surface(self, ad, requested: Optional[str]) -> Optional[str]:
         """Use the selected ad's real asset, never a requested but absent surface."""
@@ -89,10 +96,10 @@ class CreativeBuilder:
         available = self._media_surfaces(ad)
         if requested in available:
             return requested
-        if "image" in available:
-            return "image"
         if "video" in available:
             return "video"
+        if "image" in available:
+            return "image"
         return "copy"
 
     def _focus(
@@ -101,7 +108,13 @@ class CreativeBuilder:
         campaign_ads = {a.ad_id: a for a in bundle.campaign_ads}
         scope_ids = {s.scope_id for s in bundle.eligible_scopes}
         as_of = bundle.request.as_of
-        ranked: list[tuple[str, Optional[str]]] = [
+        ranked: list[tuple[str, Optional[str]]] = []
+        if re.search(r"rollout-ready|single\s+creative\s+edit", bundle.request.question, re.IGNORECASE):
+            for row in sorted(self.store.ab_for(bundle.request.case_id), key=lambda row: row.arm_id):
+                delivery = self.store.delivery_for(row.delivery_id)
+                if delivery is not None:
+                    ranked.append((delivery.ad_id, delivery.scope_id))
+        ranked += [
             (a.ad_variant_id, a.scope_id) for a in sorted(allocations, key=lambda a: -a.allocation_usd)
         ]
         fundable = sorted((c for c in bundle.candidates if c.fundable), key=lambda c: -c.efficiency)
@@ -130,11 +143,10 @@ class CreativeBuilder:
             return False
         if surface in (None, "copy", "delivery"):
             return True
-        media = (ad.media_path or "").lower()
         if surface == "image":
-            return media.endswith((".jpg", ".jpeg", ".png"))
+            return has_surface(ad.media_path, "image")
         if surface == "video":
-            if media.endswith(".mp4"):
+            if has_surface(ad.media_path, "video"):
                 return True
             return any(
                 on_or_before(segment.reported_on, as_of)
@@ -231,8 +243,9 @@ class CreativeBuilder:
         segments = []
         for did in delivery_ids:
             segments.extend(s for s in self.store.segments_for(did) if on_or_before(s.reported_on, request.as_of))
+        ad = bundle.ads_by_id[ad_id]
         if not segments:
-            return self._copy_rec(bundle, ad_id, bundle.ads_by_id[ad_id].ad_copy, bundle.ads_by_id[ad_id].cta)
+            return self._video_asset_rec(bundle, ad)
 
         segments.sort(
             key=lambda s: (s.cta_clicks, s.cta_clicks / max(s.playbacks_at_start, 1)),
@@ -244,11 +257,7 @@ class CreativeBuilder:
             f"Open with the {ref} segment; it drew {seg.cta_clicks} CTA clicks from "
             f"{seg.playbacks_at_start} playbacks at that point. Keep the offer and CTA fixed."
         )
-        element = (
-            "opening shot"
-            if re.search(r"opening\s+edit", request.question, re.IGNORECASE)
-            else "video opening"
-        )
+        element = _video_element(request.question)
         return {
             "ad_variant_id": ad_id,
             "element": element,
@@ -261,6 +270,31 @@ class CreativeBuilder:
             "source_id": seg.segment_report_id,
         }
 
+    def _video_asset_rec(self, bundle, ad) -> dict:
+        request = bundle.request
+        paths = media_paths(ad.media_path)
+        video = preferred_media(ad.media_path, "video") or (paths[0] if paths else "linked video")
+        reference = f"The {media_basename(video)} video asset."
+        if len([p for p in paths if has_surface(p, "video")]) > 1:
+            reference = f"The {media_basename(video)} video asset (first of the linked video files)."
+        summary = self.inspector.summary_for(video) if self.inspector is not None else ""
+        if summary:
+            reference += f" Measured asset: {summary}."
+        return {
+            "ad_variant_id": ad.ad_id,
+            "element": _video_element(request.question),
+            "reference": _snippet(reference),
+            "proposed_change": (
+                "Test a shorter opening that puts the product and use case in the first seconds, "
+                "then keep the current offer, copy, and CTA fixed."
+            ),
+            "reason": (
+                f"The linked asset is {media_label(ad.media_path)}; the current copy reads "
+                f"\u201c{_snippet(ad.ad_copy, 80)}\u201d."
+            ),
+            "source_id": ad.ad_id,
+        }
+
     # ------------------------------------------------------------------ image
     def _image_rec(self, bundle, ad_id: str, media_path: str, ad_copy: str, cta: str) -> dict:
         request = bundle.request
@@ -270,7 +304,14 @@ class CreativeBuilder:
                 desc = self.llm.describe_image(str(self.store.media_path(media_path)), request.question)
             except Exception:
                 desc = None
-        reference = desc or f"The {os.path.basename(media_path)} product image."
+        paths = [p for p in media_paths(media_path) if has_surface(p, "image")] or media_paths(media_path)
+        chosen = preferred_media(media_path, "image") or (paths[0] if paths else media_path)
+        suffix = f" (1 of {len(paths)} linked images)" if len(paths) > 1 else ""
+        reference = desc or f"The {media_basename(chosen)} product image{suffix}."
+        if not desc and self.inspector is not None:
+            summary = self.inspector.summary_for(chosen)
+            if summary:
+                reference += f" Measured asset: {summary}."
         cup_count = bool(
             re.search(r"cup[^.]*\b(?:count|framing)\b|\b(?:count|framing)\b[^.]*cup", request.question, re.IGNORECASE)
         )
@@ -331,6 +372,17 @@ class CreativeBuilder:
         }
 
     # ------------------------------------------------------------------- peer
+    @staticmethod
+    def _peer_requested(question: str) -> bool:
+        return bool(
+            re.search(
+                r"(?:suggest|propose|give|recommend|borrow)\b[^.!?\n]{0,90}"
+                r"\bpeer(?:'s)?\b[^.!?\n]{0,50}\b(?:idea|creative|angle|concept|opening)\b",
+                question,
+                re.IGNORECASE,
+            )
+        )
+
     def _peer_rec(self, bundle) -> dict:
         peer = bundle.peer_ads[0]
         return {
@@ -341,7 +393,10 @@ class CreativeBuilder:
                 f"Borrow the peer angle from {peer.ad_id} ({peer.brand}) as a new concept, but keep the "
                 f"client offer, audience, and measurement window fixed so the comparison is fair."
             ),
-            "reason": "Peer performance is only a benchmark; the reported outcome windows differ.",
+            "reason": (
+                f"Peer copy reads: \u201c{_snippet(peer.ad_copy, 100)}\u201d; keep the client offer "
+                "and measurement window fixed because peer reporting windows can differ."
+            ),
             "source_id": peer.ad_id,
         }
 
@@ -352,6 +407,14 @@ def _primary_label(request) -> str:
         Objective.MAX_CONFIRMED_OUTCOMES: "confirmed outcomes",
         Objective.NET_VALUE: "net contribution",
     }.get(request.objective, "the primary metric")
+
+
+def _video_element(question: str) -> str:
+    return (
+        "opening shot"
+        if re.search(r"opening\s+edit|first\s+shot|first\s+flavor", question, re.IGNORECASE)
+        else "video opening"
+    )
 
 
 def _fmt_ms(ms: int) -> str:

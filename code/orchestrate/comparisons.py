@@ -12,6 +12,8 @@ from dataclasses import dataclass
 
 from .domain import Allocation, EvidenceBundle, Objective
 from .evidence import contribution_from_reason
+from .experiment import ExperimentAnalyzer
+from .media import media_label
 from .metrics import MetricEngine
 from .ports import EvidenceCatalog
 from .temporal import on_or_before, parse_flexible_date
@@ -73,6 +75,9 @@ class ComparisonBuilder:
                 delivery_ids = [r.delivery_id for r in group if r.arm_id == arm]
                 arm_results.append(self._arm_result(bundle, intent, arm, delivery_ids))
             finding = self._finding(varied, arm_results)
+            difference = ExperimentAnalyzer(self.store, self.metrics).analyse(
+                bundle, comparison_id, group, arm_results
+            )
             out.append({
                 "status": "analyzed",
                 "comparison_id": comparison_id,
@@ -81,6 +86,7 @@ class ComparisonBuilder:
                 "held_fixed": held,
                 "finding": finding,
                 "arm_results": arm_results,
+                "experiment_difference": difference,
             })
         return out
 
@@ -125,8 +131,6 @@ class ComparisonBuilder:
         request = bundle.request
         if request.objective != Objective.NET_VALUE:
             return None
-        if request.outcome_value_usd is not None:
-            return request.outcome_value_usd
         deliveries = [
             delivery
             for delivery in (self.store.delivery_for(did) for did in delivery_ids)
@@ -135,6 +139,8 @@ class ComparisonBuilder:
         ad_ids = sorted({delivery.ad_id for delivery in deliveries})
         if len(ad_ids) == 1 and intent.explicit_contributions.get(ad_ids[0]) is not None:
             return float(intent.explicit_contributions[ad_ids[0]])
+        if request.outcome_value_usd is not None:
+            return request.outcome_value_usd
 
         values: set[float] = set()
         for scope_ad in sorted({(d.scope_id, d.ad_id) for d in deliveries}):
@@ -156,21 +162,17 @@ class ComparisonBuilder:
         return values.pop() if len(values) == 1 else None
 
     def _arm_label(self, delivery_ids: list[str], arm_id: str) -> str:
-        media: list[str] = []
+        labels: set[str] = set()
         for did in delivery_ids:
             d = self.store.delivery_for(did)
             ad = self.store.ad_for(d.ad_id) if d else None
             if ad and ad.media_path:
-                media.extend(
-                    p.strip().lower()
-                    for p in re.split(r"[\r\n]+", ad.media_path)
-                    if p.strip()
-                )
-        has_video = any(m.endswith(".mp4") for m in media)
-        has_image = any(m.endswith((".jpg", ".jpeg", ".png")) for m in media)
-        if has_video:
+                labels.add(media_label(ad.media_path))
+        if "video and image" in labels:
+            return f"{arm_id} (video and image)"
+        if "video" in labels:
             return f"{arm_id} (video)"
-        if has_image:
+        if "image" in labels:
             return f"{arm_id} (image)"
         return f"{arm_id} (text)"
 
@@ -179,7 +181,16 @@ class ComparisonBuilder:
         for arm in arm_results:
             p = arm["primary"]
             s = arm["secondary"]
-            chunk = f"{arm['label']} produced {arm['qualifying_outcomes']} qualifying outcomes on ${arm['spend_usd']:g} spend"
+            if arm["qualifying_outcomes"] is None:
+                chunk = (
+                    f"{arm['label']} has no confirmed primary total on "
+                    f"${arm['spend_usd']:g} spend ({p.get('status')})"
+                )
+            else:
+                chunk = (
+                    f"{arm['label']} produced {arm['qualifying_outcomes']} qualifying "
+                    f"outcomes on ${arm['spend_usd']:g} spend"
+                )
             if len(arm.get("delivery_ids") or []) > 1:
                 chunk += f" (pooled {', '.join(arm['delivery_ids'])})"
             if p.get("value") is not None and p.get("name") == "cost_per_outcome":
@@ -228,10 +239,6 @@ class ComparisonBuilder:
         noun = _surface_noun(element)
         arms = [f"Current {ad_id} {noun}", f"{ad_id} with a revised {element}"]
         held = ["audience", "placement", "offer", "delivery dates"]
-        if noun == "video":
-            held.insert(0, "video")
-        elif noun == "image":
-            held.insert(0, "image")
         for keep in ("copy", "CTA", "caption"):
             if keep.lower() not in element.lower() and keep.lower() != noun:
                 held.append(keep)
@@ -258,33 +265,87 @@ class ComparisonBuilder:
             proposed["available_for_test_usd"] = round(unallocated, 2)
             proposed["fits_budget"] = estimated <= unallocated + 1e-9
         if intent.test_deadline:
-            test_date = parse_flexible_date(intent.test_deadline)
-            as_of = parse_flexible_date(request.as_of)
+            self._add_timing(proposed, bundle, intent, ad_id)
+        return proposed
+
+    def _add_timing(self, proposed: dict, bundle, intent, ad_id: str) -> None:
+        request = bundle.request
+        as_of = parse_flexible_date(request.as_of)
+        test_date = parse_flexible_date(
+            intent.test_deadline, default_year=as_of.year if as_of else None
+        )
+        proposed["test_deadline"] = intent.test_deadline
+        proposed["test_deadline_kind"] = intent.test_deadline_kind
+        if intent.test_deadline_kind != "result":
             decision_date = parse_flexible_date(request.decision_deadline)
-            feasible = bool(
-                test_date is not None
-                and as_of is not None
+            fits = bool(
+                as_of is not None
+                and test_date is not None
                 and decision_date is not None
                 and as_of <= test_date <= decision_date
             )
-            proposed["test_deadline"] = intent.test_deadline
-            proposed["decision_deadline"] = request.decision_deadline
-            proposed["timing_feasible"] = feasible
-            if not feasible:
-                proposed["timing_note"] = (
-                    "The proposed test deadline falls outside the request's "
-                    "cutoff-to-decision window."
-                )
-        return proposed
+            proposed["fits_deadline"] = fits
+            proposed["timing_feasible"] = fits
+            proposed["timing_status"] = "start_feasible" if fits else "start_infeasible"
+            proposed["timing_note"] = (
+                "The request names a test-start date, not a result or reporting date."
+                if fits
+                else "The test-start date falls outside the request's cutoff-to-decision window."
+            )
+            return
+        windows = self._reporting_windows(bundle, ad_id, request)
+        if as_of is None or test_date is None:
+            proposed["timing_status"] = "unknown"
+            proposed["timing_note"] = "The request date could not be normalized."
+            return
+        if not windows:
+            proposed["timing_status"] = "unknown"
+            proposed["timing_note"] = (
+                "No settled reporting-window length is available for the target metric."
+            )
+            return
+        if len(windows) > 1:
+            proposed["timing_status"] = "unknown"
+            proposed["timing_note"] = (
+                "The target deliveries use different reporting windows; timing is unresolved."
+            )
+            return
+        days = next(iter(windows))
+        fits = (test_date - as_of).days >= days
+        proposed["required_reporting_days"] = days
+        proposed["fits_deadline"] = fits
+        proposed["timing_status"] = "feasible" if fits else "infeasible"
+        if not fits:
+            proposed["timing_note"] = (
+                f"The target metric needs {days} reporting days, more than the "
+                f"{(test_date - as_of).days} days available before the requested result date."
+            )
+
+    def _reporting_windows(self, bundle, ad_id: str, request) -> set[int]:
+        windows: set[int] = set()
+        for scope in bundle.eligible_scopes:
+            for delivery in self.store.deliveries_for(scope.scope_id, ad_id):
+                if not on_or_before(delivery.delivery_date, request.as_of):
+                    continue
+                rows = [
+                    row for row in self.store.secondary_for(delivery.delivery_id)
+                    if row.metric == request.secondary_metric
+                    and on_or_before(row.reported_on, request.as_of)
+                ]
+                rows.sort(key=lambda row: row.reported_on, reverse=True)
+                if rows and rows[0].window_days:
+                    windows.add(int(rows[0].window_days))
+        return windows
 
     @staticmethod
     def _default_element(bundle, ad_id: str) -> str:
-        ad = bundle.ads_by_id.get(ad_id)
-        media = (ad.media_path or "").lower() if ad else ""
-        if media.endswith((".mp4", ".mov", ".m4v", ".webm")):
+        label = media_label(bundle.ads_by_id[ad_id].media_path) if ad_id in bundle.ads_by_id else "text"
+        if label == "video":
             return "video opening"
-        if media.endswith((".jpg", ".jpeg", ".png", ".gif", ".webp")):
+        if label == "image":
             return "product image"
+        if label == "video and image":
+            return "video opening"
         return "primary copy"
 
     def _focus_ad(self, bundle, allocations) -> str:
@@ -382,6 +443,9 @@ def _remove_varied_overlaps(held: list[str], varied: list[str]) -> list[str]:
         "caption": ("caption", "copy"),
         "caption language": ("caption", "copy"),
         "ad copy language": ("copy",),
+        "video opening": ("media", "video"),
+        "opening shot": ("media", "video"),
+        "product image": ("media", "image"),
         "offer": ("offer",),
         "destination": ("destination",),
     }

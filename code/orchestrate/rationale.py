@@ -142,16 +142,23 @@ def _remaining_unallocated_reason(
         scope_used[allocation.scope_id] = (
             scope_used.get(allocation.scope_id, 0.0) + allocation.allocation_usd
         )
-    headroom = 0.0
+    by_scope: dict[str, list] = {}
     for candidate in fundable:
-        cap = candidate.cap_usd
-        used = allocated.get((candidate.ad_id, candidate.scope_id), 0.0)
-        candidate_room = float("inf") if cap is None else max(0.0, cap - used)
-        scope = bundle.scopes_by_id.get(candidate.scope_id)
+        by_scope.setdefault(candidate.scope_id, []).append(candidate)
+    headroom = 0.0
+    for scope_id, candidates in by_scope.items():
+        candidate_room = 0.0
+        for candidate in candidates:
+            cap = candidate.cap_usd
+            used = allocated.get((candidate.ad_id, candidate.scope_id), 0.0)
+            candidate_room += (
+                float("inf") if cap is None else max(0.0, cap - used)
+            )
+        scope = bundle.scopes_by_id.get(scope_id)
         scope_room = (
             float("inf")
             if scope is None or scope.max_spend_usd is None
-            else max(0.0, scope.max_spend_usd - scope_used.get(candidate.scope_id, 0.0))
+            else max(0.0, scope.max_spend_usd - scope_used.get(scope_id, 0.0))
         )
         headroom += min(candidate_room, scope_room)
     if headroom <= unallocated + 0.011:

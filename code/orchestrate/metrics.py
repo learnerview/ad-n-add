@@ -58,6 +58,7 @@ class MetricEngine:
         pending = False
         saw_report = False
         report_ids: list[str] = []
+        windows: set[int] = set()
         for did in delivery_ids:
             rows = [
                 r for r in self.store.secondary_for(did)
@@ -69,6 +70,8 @@ class MetricEngine:
             row = rows[0]
             saw_report = True
             report_ids.append(row.report_id)
+            if row.window_days:
+                windows.add(int(row.window_days))
             if (
                 row.numerator is None
                 or row.denominator in (None, 0)
@@ -80,6 +83,8 @@ class MetricEngine:
                 den += int(row.denominator)
 
         if not saw_report:
+            status = Status.UNAVAILABLE
+        elif len(windows) > 1:
             status = Status.UNAVAILABLE
         elif pending and den == 0:
             status = Status.PENDING

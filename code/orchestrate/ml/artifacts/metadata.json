@@ -1,4 +1,5 @@
 {
+  "artifact_schema_version": "2",
   "categorical_features": [
     "objective",
     "platform",
@@ -16,6 +17,8 @@
     "brand"
   ],
   "causal_identified": false,
+  "code_fingerprint": "ee2931c484bb6971b9a68c072268e1f8e57e8361c4b4182eb2ec764a7a193037",
+  "dataset_fingerprint": "4985494c12906784aa798210bc26bb09b166872c68df688d35e8da8a8b13f72e",
   "dataset_rows": 1584,
   "decision_use": "historical_performance_only_not_future_incremental_allocation",
   "feature_columns": [
@@ -72,6 +75,7 @@
     "uses realised delivery spend and engagement; not available before delivery",
     "no within-cell spend variation",
     "30 synthetic campaigns",
+    "post-delivery features make this unsuitable for pre-decision allocation",
     "not wired into allocation or financial decisions"
   ],
   "model_version": "stage1-delivery-outcome-1.1.0",
@@ -165,9 +169,10 @@
   "sklearn": "1.9.0",
   "target": "label_outcome_count",
   "target_semantics": "observed_historical_delivery_outcome",
-  "trained_at_utc": "2026-12-13T04:57:40.026446+00:00",
+  "trained_at_utc": "2026-12-13T05:38:25.481674+00:00",
   "training_campaigns": 30,
   "training_cases": 500,
+  "training_frame_fingerprint": "2c3094b55013b939d3d434b3c075bbe864566600c05674066534828be76a2892",
   "training_rows": 1085,
   "validation_design": {
     "campaign_holdout": "whole-campaign GroupShuffleSplit, test_size=0.25",

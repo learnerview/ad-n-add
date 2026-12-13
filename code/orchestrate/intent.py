@@ -11,38 +11,55 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from .domain import Objective, Request
+from .temporal import find_test_deadline
 
 
 _CONTRIB = re.compile(r"\$\s*([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
 _AD_NEAR = re.compile(r"(ad_\d+)")
 _PROPOSAL = re.compile(
     r"(propos|future test|follow[\s-]?up|a\s*/\s*b|ab test|split test|controlled test|"
-    r"two[\s-]arm|testable|experiment|decision rule|switch if|what would change|design a test)",
+    r"two[\s-]arm|testable|experiment|decision rule|switch if|what would change|design a test|"
+    r"design\s+(?:a|an|the)?\s*(?:[\w-]+\s+){0,5}comparison|"
+    r"recommend\s+(?:a|an|the)?\s*(?:[\w-]+\s+){0,5}(?:test|comparison|experiment)|"
+    r"(?:wants?|run|launch|set\s+up)\s+(?:a|an|the)?\s*(?:[\w-]+\s+){0,5}(?:test|comparison|experiment)|"
+    r"have\s+(?:a\s+)?(?:settled\s+)?result|both\s+arms)",
+    re.IGNORECASE,
+)
+_STRONG_PROPOSAL = re.compile(
+    r"(a\s*/\s*b|ab test|split test|controlled test|design\s+(?:a|an|the)?\s*(?:[\w-]+\s+){0,5}comparison|"
+    r"recommend\s+(?:a|an|the)?\s*(?:[\w-]+\s+){0,5}(?:test|comparison|experiment)|"
+    r"(?:run|launch|set\s+up)\s+(?:a|an|the)?\s*(?:[\w-]+\s+){0,5}(?:test|comparison|experiment)|"
+    r"have\s+(?:a\s+)?(?:settled\s+)?result|both\s+arms|propos|future test)",
     re.IGNORECASE,
 )
 _CREATIVE = re.compile(
     r"(creative|opening|image|video|copy|headline|call to action|\bcta\b|scene|frame|still|"
     r"banner|re[\s-]?edit|timestamp|caption|visual|asset|creative brief|new creative|shot|"
-    r"sentence|framing|message|element)",
+    r"sentence|framing|message|element|\bline\b|\bcue\b|instructions?|prompt)",
     re.IGNORECASE,
 )
-_ACTION = r"(?:propose|recommend|draft|write|sketch|suggest|design|rewrite|re-?edit|edit)"
+_ACTION = r"(?:propose|recommend|draft|write|sketch|suggest|design|rewrite|re-?edit|edit|put|move|try|run)"
 _SURFACE = (
     r"(?:creative|opening|image|video|copy|headline|call[\s-]?to[\s-]?action|\bcta\b|scene|"
-    r"frame|still|shot|banner|sentence|framing|message|element)"
+    r"frame|still|shot|banner|sentence|framing|message|element|\bline\b|\bcue\b|instructions?|prompt)"
 )
 _CREATIVE_REQUEST = re.compile(
     rf"(?:{_ACTION}[^.!?\n]{{0,80}}{_SURFACE})"
     rf"|(?:(?:decide|pick|choose|select)\s+(?:which|what)\s+{_SURFACE})"
     r"|(?:creative\s+(?:test|edit|change|recommendation|concept))"
-    r"|(?:new\s+creative)",
+    r"|(?:new\s+creative)"
+    r"|(?:design\s+(?:a|an|the)?\s*(?:[\w-]+\s+){0,5}comparison[^.!?\n]{0,100}(?:example|cue|copy|line|message))",
     re.IGNORECASE,
 )
 _PRICE = re.compile(
     r"\$\s*([0-9]+(?:\.[0-9]+)?)\s*(?:of\s+media|[\s-]*per[\s-]+arm|for\s+each\s+arm|each\s+arm)",
     re.IGNORECASE,
 )
-_FEE = re.compile(r"(?:one[\s-]?time\s+fee[s]?)[^0-9$]{0,15}\$?\s*([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
+_FEE = re.compile(
+    r"(?:one[\s-]?time\s+fee[s]?[^0-9$]{0,20}\$?\s*([0-9]+(?:\.[0-9]+)?))"
+    r"|(?:(?:one[\s-]?time\s+)?\$\s*([0-9]+(?:\.[0-9]+)?)\s+(?:setup\s+)?fee[s]?)",
+    re.IGNORECASE,
+)
 _TEST_CONTEXT = re.compile(r"(test\s*checkout|test\s*drive|test[\s-]?mode|sandbox|exercise)", re.IGNORECASE)
 
 
@@ -55,6 +72,7 @@ class Intent:
     per_arm_usd: Optional[float] = None
     one_time_fee_usd: Optional[float] = None
     test_deadline: Optional[str] = None
+    test_deadline_kind: Optional[str] = None
     creative_keywords: list[str] = field(default_factory=list)
     mentioned_ad_ids: list[str] = field(default_factory=list)
 
@@ -67,6 +85,7 @@ class Intent:
             "per_arm_usd": self.per_arm_usd,
             "one_time_fee_usd": self.one_time_fee_usd,
             "test_deadline": self.test_deadline,
+            "test_deadline_kind": self.test_deadline_kind,
         }
 
 
@@ -84,7 +103,7 @@ class IntentParser:
         intent.needs_creative = bool(_CREATIVE_REQUEST.search(q))
 
         proposal = bool(_PROPOSAL.search(q))
-        if _TEST_CONTEXT.search(low) and not re.search(r"(compare|test the|opening|creative|follow[\s-]?up)", low):
+        if _TEST_CONTEXT.search(low) and not _STRONG_PROPOSAL.search(q):
             proposal = False
         elif "test" in low and not re.search(r"(propos|follow[\s-]?up|a\s*/\s*b|ab test|controlled|two[\s-]arm|future|design)", low):
             # A bare "test" often means the Stripe checkout or a car test drive.
@@ -107,10 +126,8 @@ class IntentParser:
             intent.per_arm_usd = float(m.group(1))
         f = _FEE.search(q)
         if f:
-            intent.one_time_fee_usd = float(f.group(1))
-        d = re.search(r"(?:before|by)\s+(\d{1,2}\s+\w+\s+20\d{2})", q)
-        if d:
-            intent.test_deadline = d.group(1)
+            intent.one_time_fee_usd = float(f.group(1) or f.group(2))
+        intent.test_deadline, intent.test_deadline_kind = find_test_deadline(q)
         return intent
 
     @staticmethod
