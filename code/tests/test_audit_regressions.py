@@ -18,7 +18,7 @@ from orchestrate.domain import (
     SecondaryRow,
     VideoSegmentRow,
 )
-from orchestrate.evidence import EvidenceBuilder
+from orchestrate.evidence import EvidenceBuilder, contribution_from_reason
 from orchestrate.infrastructure.container import build_container
 from orchestrate.intent import IntentParser
 from orchestrate.metrics import MetricEngine
@@ -384,3 +384,112 @@ def test_metric_engine_uses_latest_visible_secondary_and_partial_window(store):
     metric, _, _, _ = engine.secondary(request, ["d1", "d2"])
     assert metric.status.value == "partial_window"
     assert metric.value is None
+
+
+def test_creative_surface_uses_actual_asset(store):
+    builder = CreativeBuilder(store)
+    video_ad = store.ad_for("ad_52")
+    image_ad = store.ad_for("ad_28")
+    assert video_ad is not None and image_ad is not None
+    assert builder._resolve_surface(video_ad, "image") == "video"
+    assert builder._resolve_surface(image_ad, "video") == "image"
+
+
+def test_proposed_test_uses_creative_target_not_largest_allocation(store):
+    request = store.requests_by_case["case_71"]
+    intent = IntentParser().parse(request)
+    bundle = EvidenceBuilder(store, MetricEngine(store)).build(request, intent)
+    allocations, unallocated = DefaultAllocationPolicy().select(request, intent).allocate(
+        bundle, intent
+    )
+    creative = CreativeBuilder(store).build(bundle, intent, allocations)
+    assert creative
+    assert creative[0]["ad_variant_id"] == "ad_200"
+    assert max(allocations, key=lambda a: a.allocation_usd).ad_variant_id == "ad_201"
+    comparisons = ComparisonBuilder(store, MetricEngine(store)).build(
+        bundle, intent, allocations, unallocated, creative
+    )
+    proposed = next(c for c in comparisons if c.get("status") == "proposed")
+    assert "ad_200" in proposed["arms"][0]
+    assert "ad_200" in proposed["arms"][1]
+
+
+def test_zero_budget_rationale_names_the_real_reason(container):
+    plan = container.service.plan_case("case_34")
+    assert "budget is $0" in plan.rationale.lower()
+    assert "confirmed evidence" not in plan.rationale.lower()
+
+
+def test_partial_budget_rationale_matches_cap_reason(container):
+    plan = container.service.plan_case("case_37")
+    assert plan.unallocated_budget_usd > 0
+    assert "caps are exhausted" in plan.rationale.lower()
+
+
+def test_creative_reference_includes_the_observed_segment_metric(container):
+    plan = container.service.plan_case("case_86")
+    rec = plan.creative_recommendations[0]
+    ref = next(r for r in plan.evidence_refs if r["source_id"] == rec["source_id"])
+    assert "CTA clicks" in ref["detail"]
+    assert "playbacks" in ref["detail"]
+
+
+def test_proposed_test_checks_decision_deadline(store):
+    def proposed_for(deadline_text: str):
+        base = store.requests_by_case["case_636"]
+        request = dataclasses.replace(
+            base, question=f"{base.question} Start the test {deadline_text}."
+        )
+        intent = IntentParser().parse(request)
+        assert intent.test_deadline
+        bundle = EvidenceBuilder(store, MetricEngine(store)).build(request, intent)
+        allocations, unallocated = DefaultAllocationPolicy().select(
+            request, intent
+        ).allocate(bundle, intent)
+        creative = CreativeBuilder(store).build(bundle, intent, allocations)
+        comparisons = ComparisonBuilder(store, MetricEngine(store)).build(
+            bundle, intent, allocations, unallocated, creative
+        )
+        return next(c for c in comparisons if c.get("status") == "proposed")
+
+    feasible = proposed_for("before 24 November 2026")
+    assert feasible["timing_feasible"] is True
+    infeasible = proposed_for("before 30 September 2026")
+    assert infeasible["timing_feasible"] is False
+    assert "timing_note" in infeasible
+
+
+def test_contribution_extraction_is_consistent(store):
+    assert contribution_from_reason(
+        "The signed contribution is $22 per qualifying unit."
+    ) == 22.0
+    assert contribution_from_reason("The contribution is $22.") is None
+    request = store.requests_by_case["case_36"]
+    intent = IntentParser().parse(request)
+    bundle = EvidenceBuilder(store, MetricEngine(store)).build(request, intent)
+    candidate = next(c for c in bundle.candidates if c.ad_id == "ad_09")
+    builder = ComparisonBuilder(store, MetricEngine(store))
+    assert builder._arm_contribution(bundle, intent, candidate.delivery_ids) == 22.0
+
+
+def test_evaluator_recomputes_metrics_without_shared_metric_engine(container, monkeypatch):
+    request, plan = _funded_plan(container)
+
+    def boom(*args, **kwargs):
+        raise AssertionError("evaluator must not call MetricEngine")
+
+    monkeypatch.setattr(MetricEngine, "outcomes", boom)
+    monkeypatch.setattr(MetricEngine, "secondary", boom)
+    verdict = next(
+        v for v in container.evaluator.evaluate([plan]) if v.case_id == request.case_id
+    )
+    assert verdict.overall == "pass", verdict.issues
+
+
+def test_evaluator_rejects_creative_surface_asset_mismatch(container):
+    plan = container.service.plan_case("case_86")
+    plan.creative_recommendations[0]["element"] = "product image"
+    verdict = next(
+        v for v in container.evaluator.evaluate([plan]) if v.case_id == plan.case_id
+    )
+    assert any("does not match" in issue for issue in verdict.issues)

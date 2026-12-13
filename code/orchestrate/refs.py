@@ -125,12 +125,36 @@ class EvidenceRefBuilder:
         for rec in creative:
             sid = rec.get("source_id")
             if sid:
-                add(sid, f"Creative evidence: {_snippet(rec.get('proposed_change', ''))}")
+                add(sid, self._creative_detail(bundle, sid, rec))
             aid = rec.get("ad_variant_id")
             if aid and not any(a.ad_variant_id == aid for a in allocations):
                 add(aid, f"Creative recommendation targets {aid}: {_snippet(rec.get('proposed_change', ''))}")
 
         return [{"source_id": sid, "detail": detail} for sid, detail in refs.items()]
+
+    def _creative_detail(self, bundle: EvidenceBundle, source_id: str, rec: dict) -> str:
+        proposed = _snippet(rec.get("proposed_change", ""))
+        for candidate in bundle.candidates:
+            for delivery_id in candidate.delivery_ids:
+                for segment in self.store.segments_for(delivery_id):
+                    if segment.segment_report_id != source_id:
+                        continue
+                    start = _fmt_ms(segment.segment_start_ms)
+                    end = _fmt_ms(segment.segment_end_ms)
+                    return (
+                        f"Creative evidence: segment {start}\u2013{end} drew "
+                        f"{segment.cta_clicks} CTA clicks from "
+                        f"{segment.playbacks_at_start} playbacks. Proposed: {proposed}"
+                    )
+        ad = self.store.ad_for(source_id) or bundle.ads_by_id.get(source_id)
+        if ad is not None:
+            media = (ad.media_path or "").replace("\n", ", ")
+            return (
+                f"Creative evidence: {ad.ad_id} copy reads \u201c{_snippet(ad.ad_copy, 120)}\u201d "
+                f"with CTA {ad.cta or 'none'} and media {media or 'none'}. "
+                f"Proposed: {proposed}"
+            )
+        return f"Creative evidence for {source_id}. Proposed: {proposed}"
 
     @staticmethod
     def _selected_rejected(bundle: EvidenceBundle, allocations: list[Allocation]) -> set[tuple[str, str]]:
@@ -162,6 +186,15 @@ class EvidenceRefBuilder:
             if row:
                 return float(row.max_spend_usd)
         return None
+
+
+def _fmt_ms(milliseconds: int) -> str:
+    seconds = (milliseconds or 0) / 1000.0
+    minutes = int(seconds // 60)
+    remainder = seconds - minutes * 60
+    if abs(remainder - round(remainder)) < 1e-6:
+        return f"{minutes:02d}:{int(round(remainder)):02d}"
+    return f"{minutes:02d}:{remainder:04.1f}"
 
 
 def _snippet(text: str, limit: int = 180) -> str:

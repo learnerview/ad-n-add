@@ -11,9 +11,10 @@ import re
 from dataclasses import dataclass
 
 from .domain import Allocation, EvidenceBundle, Objective
+from .evidence import contribution_from_reason
 from .metrics import MetricEngine
 from .ports import EvidenceCatalog
-from .temporal import on_or_before
+from .temporal import on_or_before, parse_flexible_date
 
 _PRIMARY_LABEL = {
     Objective.COST_PER_OUTCOME: "cost per qualifying outcome",
@@ -36,13 +37,13 @@ class ComparisonBuilder:
         creative: list[dict],
     ) -> list[dict]:
         results: list[dict] = []
-        results.extend(self._analysed(bundle))
+        results.extend(self._analysed(bundle, intent))
         if intent.needs_proposal:
             results.append(self._proposed(bundle, intent, allocations, unallocated, creative))
         return results
 
     # ------------------------------------------------------------- completed
-    def _analysed(self, bundle: EvidenceBundle) -> list[dict]:
+    def _analysed(self, bundle: EvidenceBundle, intent) -> list[dict]:
         request = bundle.request
         rows = []
         for row in self.store.ab_for(request.case_id):
@@ -70,7 +71,7 @@ class ComparisonBuilder:
             arm_results = []
             for arm in arms:
                 delivery_ids = [r.delivery_id for r in group if r.arm_id == arm]
-                arm_results.append(self._arm_result(bundle, arm, delivery_ids))
+                arm_results.append(self._arm_result(bundle, intent, arm, delivery_ids))
             finding = self._finding(varied, arm_results)
             out.append({
                 "status": "analyzed",
@@ -83,7 +84,9 @@ class ComparisonBuilder:
             })
         return out
 
-    def _arm_result(self, bundle: EvidenceBundle, arm_id: str, delivery_ids: list[str]) -> dict:
+    def _arm_result(
+        self, bundle: EvidenceBundle, intent, arm_id: str, delivery_ids: list[str]
+    ) -> dict:
         request = bundle.request
         delivery_ids = sorted(
             (
@@ -102,7 +105,7 @@ class ComparisonBuilder:
             if delivery is not None
         )
         outcomes, status, _ = self.metrics.outcomes(request, delivery_ids)
-        contribution = self._arm_contribution(bundle, delivery_ids)
+        contribution = self._arm_contribution(bundle, intent, delivery_ids)
         primary = self.metrics.primary(request, spend, outcomes, status, contribution)
         secondary, num, den, _ = self.metrics.secondary(request, delivery_ids)
         label = self._arm_label(delivery_ids, arm_id)
@@ -118,40 +121,39 @@ class ComparisonBuilder:
             "secondary_denominator": den,
         }
 
-    def _arm_contribution(self, bundle: EvidenceBundle, delivery_ids: list[str]):
+    def _arm_contribution(self, bundle: EvidenceBundle, intent, delivery_ids: list[str]):
         request = bundle.request
         if request.objective != Objective.NET_VALUE:
             return None
         if request.outcome_value_usd is not None:
             return request.outcome_value_usd
-        rows = []
-        seen: set[str] = set()
-        for did in delivery_ids:
-            d = self.store.delivery_for(did)
-            if not d:
-                continue
-            for row in self.store.limits_for(d.scope_id, d.ad_id):
-                if row.limit_id in seen:
-                    continue
-                seen.add(row.limit_id)
-                reason = (row.reason or "").lower()
-                if "not approved" in reason or "next-cycle" in reason:
-                    continue
-                if not on_or_before(row.effective_on, request.as_of):
-                    continue
-                if not on_or_before(row.reported_on, request.as_of):
-                    continue
-                rows.append(row)
-        rows.sort(key=lambda row: (row.effective_on, row.reported_on), reverse=True)
-        for row in rows:
-            m = re.search(
-                r"contribution\s+is\s+\$([0-9]+(?:\.[0-9]+)?)",
-                row.reason,
-                re.IGNORECASE,
+        deliveries = [
+            delivery
+            for delivery in (self.store.delivery_for(did) for did in delivery_ids)
+            if delivery is not None
+        ]
+        ad_ids = sorted({delivery.ad_id for delivery in deliveries})
+        if len(ad_ids) == 1 and intent.explicit_contributions.get(ad_ids[0]) is not None:
+            return float(intent.explicit_contributions[ad_ids[0]])
+
+        values: set[float] = set()
+        for scope_ad in sorted({(d.scope_id, d.ad_id) for d in deliveries}):
+            rows = [
+                row
+                for row in self.store.limits_for(*scope_ad)
+                if on_or_before(row.effective_on, request.as_of)
+                and on_or_before(row.reported_on, request.as_of)
+                and "not approved" not in (row.reason or "").lower()
+                and "next-cycle" not in (row.reason or "").lower()
+            ]
+            rows.sort(
+                key=lambda row: (row.effective_on, row.reported_on), reverse=True
             )
-            if m:
-                return float(m.group(1))
-        return None
+            if rows:
+                value = contribution_from_reason(rows[0].reason)
+                if value is not None:
+                    values.add(value)
+        return values.pop() if len(values) == 1 else None
 
     def _arm_label(self, delivery_ids: list[str], arm_id: str) -> str:
         media: list[str] = []
@@ -212,8 +214,17 @@ class ComparisonBuilder:
     # -------------------------------------------------------------- proposed
     def _proposed(self, bundle, intent, allocations, unallocated, creative) -> dict:
         request = bundle.request
-        ad_id = self._focus_ad(bundle, allocations)
-        element = (creative[0].get("element") if creative else None) or "opening shot"
+        creative_target = (
+            creative[0].get("ad_variant_id") if creative else None
+        )
+        ad_id = (
+            creative_target
+            if creative_target in bundle.ads_by_id
+            else self._focus_ad(bundle, allocations)
+        )
+        element = (creative[0].get("element") if creative else None)
+        if not element:
+            element = self._default_element(bundle, ad_id)
         noun = _surface_noun(element)
         arms = [f"Current {ad_id} {noun}", f"{ad_id} with a revised {element}"]
         held = ["audience", "placement", "offer", "delivery dates"]
@@ -247,8 +258,34 @@ class ComparisonBuilder:
             proposed["available_for_test_usd"] = round(unallocated, 2)
             proposed["fits_budget"] = estimated <= unallocated + 1e-9
         if intent.test_deadline:
+            test_date = parse_flexible_date(intent.test_deadline)
+            as_of = parse_flexible_date(request.as_of)
+            decision_date = parse_flexible_date(request.decision_deadline)
+            feasible = bool(
+                test_date is not None
+                and as_of is not None
+                and decision_date is not None
+                and as_of <= test_date <= decision_date
+            )
             proposed["test_deadline"] = intent.test_deadline
+            proposed["decision_deadline"] = request.decision_deadline
+            proposed["timing_feasible"] = feasible
+            if not feasible:
+                proposed["timing_note"] = (
+                    "The proposed test deadline falls outside the request's "
+                    "cutoff-to-decision window."
+                )
         return proposed
+
+    @staticmethod
+    def _default_element(bundle, ad_id: str) -> str:
+        ad = bundle.ads_by_id.get(ad_id)
+        media = (ad.media_path or "").lower() if ad else ""
+        if media.endswith((".mp4", ".mov", ".m4v", ".webm")):
+            return "video opening"
+        if media.endswith((".jpg", ".jpeg", ".png", ".gif", ".webp")):
+            return "product image"
+        return "primary copy"
 
     def _focus_ad(self, bundle, allocations) -> str:
         if allocations:

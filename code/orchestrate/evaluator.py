@@ -16,9 +16,8 @@ from typing import Mapping
 
 from .domain import MetricValue, Plan, Status, Unit
 from .intent import IntentParser
-from .metrics import MetricEngine
 from .ports import EvidenceCatalog
-from .temporal import on_or_before
+from .temporal import after, on_or_before, parse_date, parse_flexible_date
 
 EPS = 0.011
 _CONTRIBUTION = re.compile(
@@ -43,7 +42,6 @@ class CaseVerdict:
 class Evaluator:
     def __init__(self, store: EvidenceCatalog):
         self.store = store
-        self.metrics = MetricEngine(store)
         self._intent_parser = IntentParser()
 
     def evaluate(
@@ -183,8 +181,8 @@ class Evaluator:
                 v.decision = "fail"
 
             delivery_ids = self._eligible_delivery_ids(scope_id, ad_id, request.as_of)
-            outcomes, status, _ = self.metrics.outcomes(request, delivery_ids)
-            secondary, _, _, _ = self.metrics.secondary(request, delivery_ids)
+            outcomes, status, _ = self._raw_outcomes(request, delivery_ids)
+            secondary, _, _, _ = self._raw_secondary(request, delivery_ids)
             if status != Status.CONFIRMED:
                 v.issues.append(f"{ad_id}/{scope_id} primary {status.value}")
                 v.reasoning = "fail"
@@ -300,7 +298,7 @@ class Evaluator:
                 if not str(comp.get("decision_rule") or "").strip():
                     v.issues.append("proposed comparison missing decision_rule")
                     v.reasoning = "fail"
-                self._check_proposed_cost(v, comp, unallocated)
+                self._check_proposed_cost(v, comp, unallocated, request)
 
         for rec in plan.creative_recommendations:
             if not isinstance(rec, dict):
@@ -317,6 +315,13 @@ class Evaluator:
             if ad_id is not None and ad_id not in campaign_ads:
                 v.issues.append(f"creative target {ad_id} is not a campaign ad")
                 v.evidence = "fail"
+            elif ad_id is not None and not _surface_matches(
+                rec.get("element", ""), self.store.ad_for(ad_id)
+            ):
+                v.issues.append(
+                    f"creative element {rec.get('element')} does not match {ad_id}'s asset"
+                )
+                v.reasoning = "fail"
             source_id = rec.get("source_id")
             if not isinstance(source_id, str) or not source_id.strip():
                 v.issues.append("creative recommendation has no source_id")
@@ -366,8 +371,8 @@ class Evaluator:
             for delivery in (self.store.delivery_for(did) for did in delivery_ids)
             if delivery is not None
         )
-        outcomes, status, _ = self.metrics.outcomes(request, delivery_ids)
-        secondary, _, _, _ = self.metrics.secondary(request, delivery_ids)
+        outcomes, status, _ = self._raw_outcomes(request, delivery_ids)
+        secondary, _, _, _ = self._raw_secondary(request, delivery_ids)
         contribution = self._contribution(request, scope_id, ad_id)
         expected_primary = self._expected_primary(
             request, spend, outcomes, status, contribution
@@ -425,7 +430,7 @@ class Evaluator:
             v.issues.append(f"{ad_id}/{scope_id} secondary limit flag mismatch")
             v.reasoning = "fail"
 
-    def _check_proposed_cost(self, v: CaseVerdict, comp: dict, unallocated) -> None:
+    def _check_proposed_cost(self, v: CaseVerdict, comp: dict, unallocated, request) -> None:
         estimated = comp.get("estimated_cost_usd")
         available = comp.get("available_for_test_usd")
         fits = comp.get("fits_budget")
@@ -449,6 +454,20 @@ class Evaluator:
                 if fits != expected:
                     v.issues.append("fits_budget does not match test cost")
                     v.reasoning = "fail"
+        if "timing_feasible" in comp:
+            feasible = comp.get("timing_feasible")
+            if not isinstance(feasible, bool):
+                v.issues.append("timing_feasible must be boolean")
+                v.reasoning = "fail"
+            else:
+                test_date = parse_flexible_date(comp.get("test_deadline"))
+                as_of = parse_flexible_date(request.as_of)
+                decision_date = parse_flexible_date(comp.get("decision_deadline"))
+                if test_date and as_of and decision_date:
+                    expected = as_of <= test_date <= decision_date
+                    if feasible != expected:
+                        v.issues.append("timing_feasible does not match deadlines")
+                        v.reasoning = "fail"
 
     # --------------------------------------------------------------- evidence
     def _candidate_keys(self, request) -> set[tuple[str, str]]:
@@ -523,6 +542,114 @@ class Evaluator:
                 continue
             out[row.comparison_id].append(row)
         return out
+
+    # ---------------------------------------------------------- raw metrics
+    def _raw_outcomes(self, request, delivery_ids: list[str]):
+        """Recompute outcomes independently of the planner's MetricEngine."""
+        total = 0
+        pending = False
+        saw_report = False
+        report_ids: list[str] = []
+        for delivery_id in delivery_ids:
+            rows = [
+                row
+                for row in self.store.outcomes_for(delivery_id)
+                if row.event == request.success_event
+                and on_or_before(row.reported_on, request.as_of)
+            ]
+            if not rows:
+                continue
+            rows.sort(
+                key=lambda row: (
+                    (row.stage or "") == "outcome",
+                    parse_date(row.reported_on),
+                ),
+                reverse=True,
+            )
+            row = rows[0]
+            saw_report = True
+            report_ids.append(row.report_id)
+            if row.count is None or (
+                row.settles_on and after(row.settles_on, request.as_of)
+            ):
+                pending = True
+            else:
+                total += int(row.count)
+        if not saw_report:
+            return None, Status.UNAVAILABLE, report_ids
+        if pending and total == 0:
+            return None, Status.PENDING, report_ids
+        if pending:
+            return None, Status.PARTIAL_WINDOW, report_ids
+        return total, Status.CONFIRMED, report_ids
+
+    def _raw_secondary(self, request, delivery_ids: list[str]):
+        """Recompute the secondary metric independently of the planner."""
+        numerator = 0
+        denominator = 0
+        pending = False
+        saw_report = False
+        report_ids: list[str] = []
+        for delivery_id in delivery_ids:
+            rows = [
+                row
+                for row in self.store.secondary_for(delivery_id)
+                if row.metric == request.secondary_metric
+                and on_or_before(row.reported_on, request.as_of)
+            ]
+            if not rows:
+                continue
+            rows.sort(
+                key=lambda row: parse_date(row.reported_on), reverse=True
+            )
+            row = rows[0]
+            saw_report = True
+            report_ids.append(row.report_id)
+            if (
+                row.numerator is None
+                or row.denominator in (None, 0)
+                or (row.settles_on and after(row.settles_on, request.as_of))
+            ):
+                pending = True
+            else:
+                numerator += int(row.numerator)
+                denominator += int(row.denominator)
+        if not saw_report:
+            status = Status.UNAVAILABLE
+        elif pending and denominator == 0:
+            status = Status.PENDING
+        elif pending:
+            status = Status.PARTIAL_WINDOW
+        elif denominator == 0:
+            status = Status.UNAVAILABLE
+        else:
+            status = Status.CONFIRMED
+        value = (
+            numerator / denominator * 100.0
+            if status == Status.CONFIRMED and denominator > 0
+            else None
+        )
+        meets = None
+        if status == Status.CONFIRMED and value is not None:
+            meets = (
+                value <= request.secondary_limit_pct
+                if request.secondary_operator == "<="
+                else value >= request.secondary_limit_pct
+            )
+        return (
+            MetricValue(
+                name=request.secondary_metric,
+                value=value,
+                unit=Unit.PERCENT,
+                status=status,
+                operator=request.secondary_operator,
+                limit=request.secondary_limit_pct,
+                meets_limit=meets,
+            ),
+            numerator,
+            denominator,
+            report_ids,
+        )
 
     # --------------------------------------------------------------- expected
     def _expected_primary(
@@ -702,3 +829,15 @@ def _same_count(expected, actual) -> bool:
 
 def _string_list(value) -> bool:
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _surface_matches(element: str, ad) -> bool:
+    if ad is None:
+        return False
+    text = (element or "").lower()
+    media = (ad.media_path or "").lower()
+    if "video" in text or "opening" in text or "shot" in text:
+        return media.endswith((".mp4", ".mov", ".m4v", ".webm"))
+    if "image" in text or "still" in text or "product image" in text:
+        return media.endswith((".jpg", ".jpeg", ".png", ".gif", ".webp"))
+    return True

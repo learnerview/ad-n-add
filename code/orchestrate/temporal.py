@@ -1,7 +1,7 @@
 """Temporal helpers used to enforce the ``as_of`` evidence cutoff."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Iterable, Optional, TypeVar
 
 T = TypeVar("T")
@@ -15,6 +15,22 @@ def parse_date(value: Optional[str]) -> Optional[date]:
         return date(int(y), int(m), int(d))
     except (ValueError, AttributeError):
         return None
+
+
+def parse_flexible_date(value: Optional[str]) -> Optional[date]:
+    """Parse ISO or a human ``day month year`` deadline from client text."""
+    parsed = parse_date(value)
+    if parsed is not None:
+        return parsed
+    if not value:
+        return None
+    text = " ".join(value.strip().replace(",", " ").split())
+    for pattern in ("%d %B %Y", "%d %b %Y", "%B %d %Y", "%b %d %Y"):
+        try:
+            return datetime.strptime(text, pattern).date()
+        except ValueError:
+            continue
+    return None
 
 
 def on_or_before(value: Optional[str], as_of: Optional[str]) -> bool:

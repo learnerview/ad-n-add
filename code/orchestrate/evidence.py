@@ -20,6 +20,12 @@ from .temporal import on_or_before
 _CONTRIB_IN_REASON = re.compile(r"contribution\s+is\s+\$([0-9]+(?:\.[0-9]+)?)\s+per\s+qualifying", re.IGNORECASE)
 
 
+def contribution_from_reason(reason: str | None) -> Optional[float]:
+    """Parse only an explicit per-qualifying-outcome contribution."""
+    match = _CONTRIB_IN_REASON.search(reason or "")
+    return float(match.group(1)) if match else None
+
+
 class EvidenceBuilder:
     def __init__(self, store: EvidenceCatalog, metrics: MetricEngine):
         self.store = store
@@ -141,9 +147,7 @@ class EvidenceBuilder:
         if request.outcome_value_usd is not None:
             return float(request.outcome_value_usd)
         if limit_row is not None:
-            m = _CONTRIB_IN_REASON.search(limit_row.reason or "")
-            if m:
-                return float(m.group(1))
-        if intent.reservation:
-            return None
+            value = contribution_from_reason(limit_row.reason)
+            if value is not None:
+                return value
         return None

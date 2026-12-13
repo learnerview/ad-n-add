@@ -35,6 +35,7 @@ class CreativeBuilder:
         ad, scope_id = self._focus(bundle, intent, allocations, surface)
         if ad is None:
             return []
+        surface = self._resolve_surface(ad, surface)
         recs: list[dict] = []
         media = (ad.media_path or "").lower()
         if surface == "video":
@@ -70,6 +71,29 @@ class CreativeBuilder:
         if re.search(r"\b(sentence|copy|message|headline|cta|call to action|framing|wording)\b", low):
             return "copy"
         return None
+
+    @staticmethod
+    def _media_surfaces(ad) -> set[str]:
+        media = (ad.media_path or "").lower()
+        surfaces: set[str] = set()
+        if media.endswith((".mp4", ".mov", ".m4v", ".webm")):
+            surfaces.add("video")
+        if media.endswith((".jpg", ".jpeg", ".png", ".gif", ".webp")):
+            surfaces.add("image")
+        return surfaces
+
+    def _resolve_surface(self, ad, requested: Optional[str]) -> Optional[str]:
+        """Use the selected ad's real asset, never a requested but absent surface."""
+        if requested in (None, "copy", "delivery"):
+            return requested
+        available = self._media_surfaces(ad)
+        if requested in available:
+            return requested
+        if "image" in available:
+            return "image"
+        if "video" in available:
+            return "video"
+        return "copy"
 
     def _focus(
         self, bundle: EvidenceBundle, intent, allocations, surface: Optional[str] = None

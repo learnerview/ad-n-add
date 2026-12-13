@@ -445,3 +445,25 @@ The intelligence layer must change:
 - deterministic code must enforce facts and constraints, not pretend to be the strategy.
 
 The next stage should build and validate the prediction foundation before any agent or optimizer is allowed to control budget. Until that foundation has honest holdout evidence, the existing deterministic plan remains the safe fallback.
+
+## 14. Remediation status after Stage 1 and Phase 2
+
+**Stage 1 (committed `b35b368`; Phase 1 corrections in this change set):**
+
+- A/B, video, and ad-limit features are now filtered per delivery/scope `as_of` before aggregation.
+- Outcome and secondary labels call the production `MetricEngine`; pending/partial snapshots remain unlabelled and status is retained.
+- Historical outcome estimation is explicitly separated from future incremental allocation; post-delivery features are declared and the response curve no longer exposes a `marginal_outcomes` method.
+- Secondary diagnostics include majority-class and constant-prior baselines; classifier use remains disabled for financial decisions.
+- Tests cover label parity, future-report invariance, settlement/restatement, and partial windows.
+
+**Phase 2 (highest-impact fixes in this change set):**
+
+- Creative surface is resolved against the selected ad's real media asset.
+- Proposed A/B tests use the creative recommendation's target ad, not the largest allocation.
+- Zero/partial-budget rationale states the actual budget, evidence, limit, or cap cause.
+- Proposed tests carry deadline feasibility fields checked against the request's cutoff and decision deadline.
+- Contribution parsing is shared between evidence and comparison analysis.
+- Creative evidence references include the observed segment metric or ad copy/CTA that supports the recommendation.
+- The evaluator recomputes outcomes and secondary metrics from raw reports instead of calling `MetricEngine`; it also rejects creative surface/asset mismatches.
+
+**Still later-stage:** independent comparison-arm value verification, marginal-return optimization, cold-start pilots, broader semantic evaluator checks, and the full submission regeneration.

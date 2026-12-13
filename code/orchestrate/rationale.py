@@ -51,23 +51,10 @@ def build_rationale(
             pieces.append(desc)
         sentences.append("Fund " + "; ".join(pieces) + ".")
     else:
-        sentences.append(
-            f"No eligible placement had confirmed evidence that met the {request.secondary_metric} "
-            f"limit at the cutoff, so the full ${request.budget_usd:g} stays unallocated."
-        )
+        sentences.append(_no_allocation_reason(bundle, unallocated))
 
-    if unallocated > 0:
-        capped = _cap_bound(bundle, allocations)
-        if capped:
-            sentences.append(
-                f"The remaining ${unallocated:g} is left unallocated because the approved and ad-level "
-                f"spend caps are reached; we do not extrapolate beyond observed delivery."
-            )
-        else:
-            sentences.append(
-                f"The remaining ${unallocated:g} is left unallocated because no further candidate had "
-                f"settled, limit-compliant evidence."
-            )
+    if unallocated > 0 and allocations:
+        sentences.append(_remaining_unallocated_reason(bundle, allocations, unallocated))
 
     rejected = _rejected_sentence(bundle, allocations)
     if rejected:
@@ -91,16 +78,92 @@ def build_rationale(
     return " ".join(sentences)
 
 
-def _cap_bound(bundle: EvidenceBundle, allocations: list[Allocation]) -> bool:
-    """True when funding is limited by approved caps rather than missing evidence."""
-    eligible = {s.scope_id: s for s in bundle.eligible_scopes}
-    total_cap = 0.0
-    for scope in eligible.values():
-        cap = scope.max_spend_usd
-        if cap is None:
-            return False
-        total_cap += cap
-    return total_cap <= bundle.request.budget_usd + 1e-9
+def _no_allocation_reason(bundle: EvidenceBundle, unallocated: float) -> str:
+    request = bundle.request
+    if request.budget_usd <= 0:
+        return "The request budget is $0, so no allocation is possible."
+    if not bundle.candidates:
+        return (
+            "No campaign-ad delivery was available at the cutoff, so no allocation "
+            "could be supported."
+        )
+    if all(
+        candidate.cap_usd is not None and candidate.cap_usd <= 0
+        for candidate in bundle.candidates
+    ):
+        return (
+            "Every candidate had zero approved spend headroom at the cutoff, so the "
+            f"${unallocated:g} budget is left unallocated."
+        )
+    if not any(candidate.primary.status == Status.CONFIRMED for candidate in bundle.candidates):
+        return (
+            "No candidate had a confirmed primary outcome by the cutoff, so the "
+            f"${unallocated:g} budget is left unallocated."
+        )
+    if all(
+        candidate.secondary.status == Status.CONFIRMED
+        and candidate.secondary.meets_limit is False
+        for candidate in bundle.candidates
+    ):
+        return (
+            f"Every confirmed candidate breached the {request.secondary_metric} limit, "
+            f"so the ${unallocated:g} budget is left unallocated."
+        )
+    if not any(candidate.outcomes for candidate in bundle.candidates):
+        return (
+            "No candidate recorded a qualifying outcome at the cutoff, so the "
+            f"${unallocated:g} budget is left unallocated."
+        )
+    return (
+        "No candidate had settled, limit-compliant evidence with remaining spend "
+        f"headroom, so the ${unallocated:g} budget is left unallocated."
+    )
+
+
+def _remaining_unallocated_reason(
+    bundle: EvidenceBundle, allocations: list[Allocation], unallocated: float
+) -> str:
+    fundable = [candidate for candidate in bundle.candidates if candidate.fundable]
+    if not fundable:
+        return (
+            f"The remaining ${unallocated:g} is unallocated because no other "
+            "candidate had settled, limit-compliant evidence."
+        )
+    if bundle.request.objective == Objective.NET_VALUE and all(
+        candidate.efficiency <= 0 for candidate in fundable
+    ):
+        return (
+            f"The remaining ${unallocated:g} is unallocated because no candidate "
+            "had positive projected net contribution."
+        )
+    allocated = {(a.ad_variant_id, a.scope_id): a.allocation_usd for a in allocations}
+    scope_used: dict[str, float] = {}
+    for allocation in allocations:
+        scope_used[allocation.scope_id] = (
+            scope_used.get(allocation.scope_id, 0.0) + allocation.allocation_usd
+        )
+    headroom = 0.0
+    for candidate in fundable:
+        cap = candidate.cap_usd
+        used = allocated.get((candidate.ad_id, candidate.scope_id), 0.0)
+        candidate_room = float("inf") if cap is None else max(0.0, cap - used)
+        scope = bundle.scopes_by_id.get(candidate.scope_id)
+        scope_room = (
+            float("inf")
+            if scope is None or scope.max_spend_usd is None
+            else max(0.0, scope.max_spend_usd - scope_used.get(candidate.scope_id, 0.0))
+        )
+        headroom += min(candidate_room, scope_room)
+    if headroom <= unallocated + 0.011:
+        return (
+            f"The remaining ${unallocated:g} is unallocated because approved scope "
+            "and ad-level caps are exhausted; we do not extrapolate beyond observed "
+            "delivery."
+        )
+    return (
+        f"The remaining ${unallocated:g} is unallocated because no further "
+        "candidate had settled, limit-compliant evidence."
+    )
 
 
 def _rejected_sentence(bundle: EvidenceBundle, allocations: list[Allocation]) -> str:
