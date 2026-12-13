@@ -8,7 +8,9 @@ services:
     environment:
       ORCHESTRATE_LOG_LEVEL: ${ORCHESTRATE_LOG_LEVEL:-INFO}
       ORCHESTRATE_JSON_LOGS: "true"
-      ORCHESTRATE_SERVICE_TOKEN: ${ORCHESTRATE_SERVICE_TOKEN:-}
+      # Required: never start an unauthenticated, remotely reachable API.
+      ORCHESTRATE_REQUIRE_AUTH: "true"
+      ORCHESTRATE_SERVICE_TOKEN: ${ORCHESTRATE_SERVICE_TOKEN:?set ORCHESTRATE_SERVICE_TOKEN before starting the API}
       ORCHESTRATE_API_KEY: ${ORCHESTRATE_API_KEY:-}
       ORCHESTRATE_LLM_ENABLED: ${ORCHESTRATE_LLM_ENABLED:-auto}
       ORCHESTRATE_LLM_PROVIDER: ${ORCHESTRATE_LLM_PROVIDER:-openai}
@@ -17,10 +19,18 @@ services:
       ORCHESTRATE_LLM_TEMPERATURE: ${ORCHESTRATE_LLM_TEMPERATURE:-0}
       ORCHESTRATE_LLM_RETRIES: ${ORCHESTRATE_LLM_RETRIES:-2}
       ORCHESTRATE_LLM_TIMEOUT: ${ORCHESTRATE_LLM_TIMEOUT:-60}
+      ORCHESTRATE_LLM_MIN_INTERVAL: ${ORCHESTRATE_LLM_MIN_INTERVAL:-0}
+      ORCHESTRATE_LLM_TPM: ${ORCHESTRATE_LLM_TPM:-0}
+      ORCHESTRATE_LLM_RPM: ${ORCHESTRATE_LLM_RPM:-0}
+      ORCHESTRATE_LLM_EST_TOKENS: ${ORCHESTRATE_LLM_EST_TOKENS:-2000}
       ORCHESTRATE_LLM_CACHE_DIR: /tmp/orchestrate-llm-cache
     volumes:
       - ./dataset:/app/dataset:ro
     read_only: true
     tmpfs:
       - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     restart: unless-stopped

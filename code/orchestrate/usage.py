@@ -7,7 +7,9 @@ from pathlib import Path
 from typing import Optional
 
 # USD per 1M tokens (input, output) for common identifiers. Unknown models are
-# reported as unpriced rather than silently treated as free.
+# reported as unpriced rather than silently treated as free. Groq list prices
+# reflect the provider's published rates effective 2026-12-05; re-check before
+# relying on the estimate for billing.
 _PRICING = {
     "gpt-4o": (2.5, 10.0),
     "gpt-4o-mini": (0.15, 0.60),
@@ -18,6 +20,8 @@ _PRICING = {
     "gemini-1.5-flash": (0.075, 0.30),
     "claude-3-5-sonnet": (3.0, 15.0),
     "claude-sonnet-4": (3.0, 15.0),
+    "gpt-oss-20b": (0.17, 0.36),
+    "gpt-oss-120b": (0.33, 0.71),
 }
 
 

@@ -47,9 +47,18 @@ class EvidenceRefBuilder:
             scope = bundle.scopes_by_id.get(cand.scope_id)
             region = scope.region if scope else cand.scope_id
             allocation = allocated.get((cand.ad_id, cand.scope_id))
+            if scope is not None:
+                cap = (
+                    f" Spend cap ${scope.max_spend_usd:g}."
+                    if scope.max_spend_usd is not None
+                    else ""
+                )
+                add(cand.scope_id, f"Eligible placement in {region}.{cap}")
 
             unresolved_alt = (cand.ad_id, cand.scope_id) in rejected and cand.secondary.status != Status.CONFIRMED
-            if cand.primary.status == Status.CONFIRMED and not unresolved_alt:
+            if cand.primary.status == Status.CONFIRMED and (
+                not unresolved_alt or (cand.ad_id, cand.scope_id) in rejected
+            ):
                 for oid in cand.outcome_report_ids:
                     add(
                         oid,
@@ -92,6 +101,15 @@ class EvidenceRefBuilder:
                 if scope is not None and scope.max_spend_usd is not None and scope.max_spend_usd <= 0:
                     add(scope.scope_id, f"No approved spend for {region} at the cutoff.")
                 continue
+            for did in cand.delivery_ids:
+                d = self.store.delivery_for(did)
+                if not d:
+                    continue
+                add(
+                    did,
+                    f"{cand.ad_id} ran in {region} on {d.delivery_date}: "
+                    f"${d.spend_usd:g} spent, {d.impressions} impressions, {d.clicks} clicks.",
+                )
             scope_cap = scope.max_spend_usd if scope else None
             ad_cap = self._ad_limit_cap(cand)
             if (

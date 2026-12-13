@@ -36,10 +36,12 @@ python3 code/main.py
 ```
 
 The included planner uses a bounded, model-backed evidence-investigation agent
-when a provider is configured. The agent can inspect request-scoped evidence
-and prioritize or defer verified placements; local code enforces the financial
-and eligibility constraints. Without a provider, the runtime identifies itself
-as using its local evidence fallback. To run without hosted inference:
+when a provider is configured. OpenAI-compatible providers use native tool
+calling; the agent can inspect request-scoped evidence and prioritize or defer
+verified placements, while local code enforces the financial and eligibility
+constraints. Without a provider, the runtime identifies itself as using its
+local evidence fallback. The HTTP API fails closed unless a service token is
+configured. To run without hosted inference:
 
 ```bash
 python3 code/main.py --no-llm --quality

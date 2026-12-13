@@ -79,8 +79,10 @@ For the documented release, run `python code/main.py --no-llm --quality`:
 - All 37 public worked-example plans matched their allocation sets and amounts
   in the regression report.
 - The final usage report records zero hosted model calls and zero tokens.
-- Agentic behavior is covered by mocked tests; no hosted-model quality or
-  business-lift evaluation was run.
+- Agentic behavior is covered by mocked tests plus a six-case live Groq smoke
+  validation of the native tool loop; the provider's free-tier 8k TPM cap
+  prevented a full 500-case live run, so hosted-model quality and business lift
+  remain unestablished.
 
 Do not call the first two numbers "accuracy" or evidence of generalization.
 For the latest test count and all current totals, use the generated
@@ -119,10 +121,12 @@ Neither establishes hidden-case accuracy, provider quality, or business lift.
 **Is this ready for autonomous production?**
 
 No. It is an auditable challenge submission and recommendation service, not a
-production-certified or autonomous buying system. Synthetic data, lack of
-prospective/causal validation, no live provider evaluation, and deployment
-authentication, data-retention, and Docker-CI checks must be addressed before
-real client use. Keep human approval mandatory.
+production-certified or autonomous buying system. Synthetic data and the lack
+of prospective/causal validation remain. Live hosted inference was smoke-tested
+on a six-case sample but not at full 500-case scale, and data-retention and
+ingress policies must be approved before real client use. Authentication fails
+closed by default and the container builds locally, but target-CI deployment
+checks still apply. Keep human approval mandatory.
 
 ## Design review questions
 

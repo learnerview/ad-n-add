@@ -14,9 +14,11 @@ dataset fingerprint before routing traffic.
 
 The supplied Compose configuration binds to `127.0.0.1:8080` by default and
 passes provider/model/base-URL settings into the service. Exposing a different
-bind address must be an explicit deployment decision. Set a non-empty
-`ORCHESTRATE_SERVICE_TOKEN` or enforce equivalent authentication at the
-ingress before any case or planning endpoint can be reached remotely.
+bind address must be an explicit deployment decision. Authentication fails
+closed: with `ORCHESTRATE_REQUIRE_AUTH=true` (the default), protected routes
+return HTTP 503 until `ORCHESTRATE_SERVICE_TOKEN` is set. Enforce equivalent
+authentication at the ingress as well before any case or planning endpoint can
+be reached remotely.
 
 ## Model configuration and data sharing
 
@@ -42,11 +44,12 @@ logs contain provider/model identifiers and error classes only.
 ## Agent boundary and controls
 
 The agent can call only four local, read-only tools and at most three times per
-decision. Tool arguments must match an allowlisted schema and known request
-records. Provider responses are size-limited and parsed as JSON. Candidate
-priorities and deferrals must refer to the current request's verified,
-fundable inventory. Each deferral must cite a report or limit ID retrieved for
-that exact placement during tool use.
+decision. OpenAI-compatible providers use native tool/function calling; other
+gateways use a strict JSON action protocol. Tool arguments must match an
+allowlisted schema and known request records. Provider responses are
+size-limited and parsed as JSON. Candidate priorities and deferrals must refer
+to the current request's verified, fundable inventory. Each deferral must cite
+a report or limit ID retrieved for that exact placement during tool use.
 
 Every priority and deferral must cite 1-5 report/limit IDs retrieved for that
 exact ad/scope during the current decision. The trace retains this mapping.
@@ -84,6 +87,18 @@ Do not treat the current challenge's evaluator pass rate as a production
 business KPI. Establish a controlled rollout and monitor realized outcomes
 against the client's primary and secondary measures.
 
+## Provider rate limits and retries
+
+Hosted providers enforce per-minute token and request budgets. Configure
+`ORCHESTRATE_LLM_TPM`, `ORCHESTRATE_LLM_RPM`, `ORCHESTRATE_LLM_MIN_INTERVAL`,
+and `ORCHESTRATE_LLM_EST_TOKENS` to the production tier so the client paces
+calls before reaching the limit. On HTTP 429 the client waits for
+`Retry-After` (or a parsed retry hint), applies exponential backoff, and then
+retries; deterministic 4xx responses are never replayed. Exhausted retries,
+timeouts, malformed responses, or oversized responses produce an explicit
+local-evidence fallback with a trace reason. A free-tier 8k TPM budget cannot
+sustain a 500-case live run; use a tier sized for the batch or run offline.
+
 ## Failure handling
 
 | Condition | Behavior |
@@ -91,6 +106,8 @@ against the client's primary and secondary measures.
 | Missing/incomplete release pack | Startup/readiness fails |
 | Unknown case | HTTP 404 |
 | Invalid request or scenario | HTTP 422 |
+| Auth required but no service token | HTTP 503 on protected routes |
+| Provider HTTP 429 | Paced/retried with Retry-After and backoff, then fallback |
 | Provider unavailable or invalid agent response | Explicit local evidence fallback; trace records reason |
 | One invalid row in a batch | Other rows continue; error is returned for the failed row |
 | Planner exception | Batch fallback, when enabled, leaves the full valid budget unallocated |
@@ -104,9 +121,10 @@ deployment rather than changing the financial guardrails.
 ## Security and privacy
 
 - Protect case and plan routes with `ORCHESTRATE_SERVICE_TOKEN`.
-- The bearer token is optional in the supplied app; do not expose case or plan
-  routes publicly when it is unset. Require token auth or enforce equivalent
-  authentication at the ingress.
+- Authentication fails closed by default: protected routes return HTTP 503 when
+  `ORCHESTRATE_REQUIRE_AUTH=true` and no token is configured. Set
+  `ORCHESTRATE_REQUIRE_AUTH=false` only for local development, and still
+  enforce equivalent authentication at the ingress.
 - Keep health/readiness endpoints on private networks or protect them at the
   ingress.
 - Restrict filesystem access; keep the dataset read-only.

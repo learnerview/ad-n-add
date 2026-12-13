@@ -85,7 +85,7 @@ recorded API-run result is:
 | Allocations | 597 | Count of emitted placement records, not a quality score. |
 | Decision metrics | 1,107 | Count of emitted candidate metric records. |
 | Creative recommendations / comparisons | 210 / 222 | Output coverage counts, not correctness rates. |
-| Evidence references | 3,578 | Count of cited source records. |
+| Evidence references | 4,432 | Count of cited source records. |
 | Requested / allocated / unallocated | `$70,136 / $63,730 / $6,406` | Totals across the 500 requests. |
 | Agentic decisions / local fallbacks | `0 / 500` | This output did not use a hosted model. |
 | Hosted calls / tokens / estimated cost | `0 / 0 / $0` | Actual usage report for this run, not a model cost estimate. |
@@ -94,7 +94,7 @@ The supplied worked-example regression currently reports exact allocation sets
 for 37/37 cases, exact amounts for 59/59 matching allocations, exact
 unallocated amounts for 37/37 cases, and 100% agreement on the compared
 primary/secondary metric values and statuses. The evidence-reference match is
-100% precision and 85.51% recall (92.19% F1) against those examples. These
+99.45% precision and 95.61% recall (97.49% F1) against those examples. These
 numbers describe compatibility with the published examples only.
 
 ## How to read each evaluator result

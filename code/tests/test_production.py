@@ -163,13 +163,32 @@ def test_api_bearer_token_guard(container):
         assert client.get("/healthz").status_code == 200
 
 
+def test_api_fails_closed_without_token_when_auth_required(container):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from orchestrate.interfaces.api import create_app
+
+    cfg = dataclasses.replace(container.config, service_token="", require_auth=True)
+    secured = build_container(cfg, enable_llm=False)
+    with TestClient(create_app(secured)) as client:
+        assert client.get("/healthz").status_code == 200
+        assert client.get("/v1/meta").status_code == 503
+        assert client.get("/v1/cases").status_code == 503
+        assert client.post("/v1/plans", json={"case_id": "case_01"}).status_code == 503
+
+
 def test_api_health_plan_batch_and_ad_hoc(container):
     fastapi = pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
 
     from orchestrate.interfaces.api import create_app
 
-    app = create_app(container)
+    open_container = build_container(
+        dataclasses.replace(container.config, service_token="", require_auth=False),
+        enable_llm=False,
+    )
+    app = create_app(open_container)
     assert fastapi.FastAPI is type(app)
     with TestClient(app) as client:
         assert client.get("/healthz").json()["status"] == "ok"
@@ -177,8 +196,9 @@ def test_api_health_plan_batch_and_ad_hoc(container):
         meta = client.get("/v1/meta").json()
         assert meta["planner_mode"] == "local_evidence_fallback"
         assert meta["decision_agent"] == "bounded_read_only_tools"
+        assert meta["auth_required"] is False
         cases = client.get("/v1/cases").json()
-        assert cases["count"] == len(container.service.case_ids())
+        assert cases["count"] == len(open_container.service.case_ids())
         case_view = client.get("/v1/cases/case_01")
         assert case_view.status_code == 200
         assert case_view.json()["brief"]

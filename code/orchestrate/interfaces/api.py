@@ -9,6 +9,7 @@ reimplemented here. Start it with::
 from __future__ import annotations
 
 import logging
+import secrets
 import time
 import uuid
 from typing import Any, Literal
@@ -194,11 +195,25 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
 
     def authorize(authorization: str | None = Header(default=None)) -> None:
         expected = cfg.service_token
-        if expected and authorization != f"Bearer {expected}":
+        supplied = ""
+        if authorization and authorization.lower().startswith("bearer "):
+            supplied = authorization[7:].strip()
+        if expected:
+            if not supplied or not secrets.compare_digest(supplied, expected):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="missing or invalid bearer token",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            return
+        if cfg.require_auth:
             raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="missing or invalid bearer token",
-                headers={"WWW-Authenticate": "Bearer"},
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "authentication is required but ORCHESTRATE_SERVICE_TOKEN is not "
+                    "configured; set a token or set ORCHESTRATE_REQUIRE_AUTH=false for "
+                    "local-only use"
+                ),
             )
 
     @app.middleware("http")
@@ -268,17 +283,19 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
         }
 
     @app.get("/v1/meta", tags=["operations"])
-    def meta():
+    def meta(_: None = Depends(authorize)):
         return {
             "version": APP_VERSION,
             "started_at": app_container.started_at,
             "llm_enabled": bool(getattr(app_container.llm, "enabled", False)),
+            "llm_tool_calling": bool(getattr(app_container.llm, "supports_tool_calling", False)),
             "planner_mode": (
                 "agentic_with_guardrails"
                 if bool(getattr(app_container.llm, "enabled", False))
                 else "local_evidence_fallback"
             ),
             "decision_agent": "bounded_read_only_tools",
+            "auth_required": bool(cfg.service_token) or cfg.require_auth,
             "dataset_fingerprint": app_container.readiness["fingerprint"],
             "counts": app_container.counts(),
             "limits": {"max_batch": cfg.max_batch},

@@ -5,6 +5,8 @@ import json
 import urllib.error
 import urllib.request
 
+import pytest
+
 from orchestrate.config import LLMConfig
 from orchestrate.llm import LLMClient
 from orchestrate.usage import TokenTracker
@@ -71,8 +73,11 @@ def test_groq_chat_completion_request_and_usage_are_wired(tmp_path, monkeypatch)
     assert totals["calls"] == 1
     assert totals["input_tokens"] == 123
     assert totals["output_tokens"] == 45
-    assert totals["unpriced_calls"] == 1
-    assert totals["cost_known"] is False
+    assert totals["unpriced_calls"] == 0
+    assert totals["cost_known"] is True
+    assert totals["cost_usd"] == pytest.approx(
+        (123 / 1_000_000) * 0.17 + (45 / 1_000_000) * 0.36
+    )
 
 
 def test_groq_provider_failure_retries_then_records_failure(tmp_path, monkeypatch):
@@ -105,3 +110,80 @@ def test_groq_text_only_model_skips_image_request(tmp_path, monkeypatch):
 
     assert client.describe_image(image, "Describe this creative") is None
     assert calls == []
+
+
+def test_groq_native_tool_call_request_and_parse(tmp_path, monkeypatch):
+    client, tracker = _client(tmp_path)
+    calls = []
+    body = {
+        "choices": [
+            {
+                "finish_reason": "tool_calls",
+                "message": {
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {
+                                "name": "inspect_candidate",
+                                "arguments": '{"ad_id":"ad_1","scope_id":"scope_1"}',
+                            },
+                        }
+                    ],
+                },
+            }
+        ],
+        "usage": {"prompt_tokens": 200, "completion_tokens": 20},
+    }
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return json.dumps(body).encode("utf-8")
+
+    def fake_urlopen(request, timeout):
+        calls.append((request, timeout))
+        return FakeResponse()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "inspect_candidate",
+                "description": "Inspect one candidate.",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+    ]
+    messages = [
+        {"role": "system", "content": "system"},
+        {"role": "user", "content": "evidence"},
+    ]
+
+    result = client.chat_with_tools(messages, tools)
+    assert client.supports_tool_calling is True
+    assert result is not None
+    assert result.content is None
+    assert len(result.tool_calls) == 1
+    call = result.tool_calls[0]
+    assert (call.id, call.name) == ("call_1", "inspect_candidate")
+    assert json.loads(call.arguments) == {"ad_id": "ad_1", "scope_id": "scope_1"}
+
+    request, timeout = calls[0]
+    payload = json.loads(request.data)
+    assert payload["tools"] == tools
+    assert payload["tool_choice"] == "auto"
+    assert "response_format" not in payload
+    assert payload["messages"] == messages
+    assert payload["reasoning_effort"] == "low"
+    assert timeout == 11
+    assert tracker.totals()["calls"] == 1
+    assert tracker.totals()["cost_known"] is True

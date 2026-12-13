@@ -53,10 +53,15 @@ $env:ORCHESTRATE_LLM_MODEL = "openai/gpt-oss-20b"
 python code/main.py --quality
 ```
 
-The configured Groq example model, `openai/gpt-oss-20b`, accepts text input
-only. The client skips Groq image requests for this model and keeps the local
-measured-metadata fallback; choose a vision-capable model if semantic image
-inspection is required. See the [Groq model specification](https://console.groq.com/docs/model/openai/gpt-oss-20b).
+The client uses native tool/function calling for OpenAI-compatible providers,
+including Groq `openai/gpt-oss-20b`, and a strict JSON action protocol for other
+gateways. `openai/gpt-oss-20b` accepts text input only, so image requests use
+the local measured-metadata fallback; choose a vision-capable model if semantic
+image inspection is required. Set `ORCHESTRATE_LLM_TPM` and
+`ORCHESTRATE_LLM_RPM` to the provider tier's published limits so the client
+paces calls, honors `Retry-After`, and backs off instead of burning retries on
+HTTP 429. See the
+[Groq model specification](https://console.groq.com/docs/model/openai/gpt-oss-20b).
 
 Never put a real key in source control, prompts, reports, or archives. Review
 provider retention and data-processing terms before sending campaign data to a
@@ -91,9 +96,11 @@ cross-candidate citations, malformed JSON, oversized responses, provider
 failures, or invalid candidate choices trigger an explicit local-evidence
 fallback. It cannot provide allocation amounts, create an ad or scope, rewrite
 report values, invoke arbitrary SQL/shell/network tools, or execute a campaign.
-Every trace records the planner mode, tool names, model-call count, candidate
-priorities with their evidence IDs, deferred placements, and fallback reason
-when applicable.
+Citations cover the decisive primary and secondary reports, the eligible scope
+and cap, and the delivery records behind each funded placement. Every trace
+records the planner mode, tool names, model-call count, candidate priorities
+with their evidence IDs, deferred placements, and fallback reason when
+applicable.
 
 If a model priority overrides observed efficiency, the allocation trace marks
 the result `priority_constrained`. Without a valid priority, the local order is
@@ -171,11 +178,13 @@ Invoke-RestMethod -Method Post -Uri http://localhost:8080/v1/plans `
   -ContentType "application/json" -Body $body
 ```
 
-Set `ORCHESTRATE_SERVICE_TOKEN` to require bearer authentication for case and
-planning endpoints. Health and readiness routes do not require the token. The
-token is optional in the supplied app; do not expose case or plan routes
-publicly while it is unset. Use an ingress with equivalent authentication if
-the service token is not configured.
+Authentication fails closed by default. Set `ORCHESTRATE_SERVICE_TOKEN` and send
+`Authorization: Bearer <token>` on case and planning requests. When
+`ORCHESTRATE_REQUIRE_AUTH=true` (the default) and no token is configured,
+protected routes return HTTP 503 instead of serving unauthenticated traffic.
+Health and readiness routes remain unauthenticated. Set
+`ORCHESTRATE_REQUIRE_AUTH=false` only for local development. Use TLS and a
+secret manager at the ingress.
 
 ## Configuration
 
@@ -190,10 +199,15 @@ the service token is not configured.
 | `ORCHESTRATE_API_KEY` | empty | Provider key; also accepts `OPENAI_API_KEY`, `GEMINI_API_KEY`, or `GOOGLE_API_KEY` |
 | `ORCHESTRATE_LLM_BASE_URL` | empty | OpenAI-compatible provider endpoint |
 | `ORCHESTRATE_LLM_TEMPERATURE` | `0` | Model sampling temperature |
-| `ORCHESTRATE_LLM_RETRIES` | `2` | Provider request retry count |
+| `ORCHESTRATE_LLM_RETRIES` | `2` | Provider request retry count; 429/5xx retry with backoff |
 | `ORCHESTRATE_LLM_TIMEOUT` | `60` | Provider request timeout in seconds |
+| `ORCHESTRATE_LLM_MIN_INTERVAL` | `0` | Minimum seconds between provider calls |
+| `ORCHESTRATE_LLM_TPM` | `0` | Provider tokens-per-minute budget (`0` disables pacing) |
+| `ORCHESTRATE_LLM_RPM` | `0` | Provider requests-per-minute budget (`0` disables pacing) |
+| `ORCHESTRATE_LLM_EST_TOKENS` | `2000` | Conservative per-call token estimate used for pacing |
 | `ORCHESTRATE_LLM_CACHE_DIR` | `.cache/llm/` | Local provider-response cache |
-| `ORCHESTRATE_SERVICE_TOKEN` | empty | Optional HTTP bearer token |
+| `ORCHESTRATE_REQUIRE_AUTH` | `true` | Fail closed when no service token is configured |
+| `ORCHESTRATE_SERVICE_TOKEN` | empty | HTTP bearer token for case and planning routes |
 | `ORCHESTRATE_MAX_BATCH` | `500` | Maximum batch size |
 | `ORCHESTRATE_LOG_LEVEL` | `INFO` | Application log level |
 | `ORCHESTRATE_JSON_LOGS` | `true` | Structured JSON logs |
@@ -221,6 +235,18 @@ The final full-run reports are:
 - `evaluation/quality_metrics.md`: worked-sample quality and scored-run
   compliance metrics.
 
+The worked examples are the only labeled reference, so quality is measured
+there and not inferred from the 500 unlabeled requests. Current worked-example
+results: 37/37 exact allocation sets, 59/59 exact amounts, $0.00 amount and
+unallocated MAE, 100% metric/status/limit/creative agreement, and a 97.49%
+evidence-source F1 (99.45% precision, 95.61% recall) after citing the eligible
+scope and the delivery records behind each funded placement. The 500 scored
+requests pass 500/500 independent evaluator checks. A live Groq smoke
+validation exercised native tool calling on a six-case sample; the release
+output stays on the deterministic planner because it already matches every
+public worked plan and avoids provider-rate variance. Hosted inference should
+be re-baselined against this regression set after any model or prompt change.
+
 API responses include a typed execution trace with agents/tools invoked,
 candidate evidence claims, agent mode, and the critic audit. Logs contain
 request metadata and failure types, not prompts or credentials.
@@ -234,12 +260,19 @@ needs a different host binding. Require `ORCHESTRATE_SERVICE_TOKEN` or
 equivalent ingress authentication before making routes reachable beyond the
 local host. Use an ingress with TLS and a secret manager. Keep provider inference disabled until data-sharing terms are
 approved. This repository is challenge-ready, not production-certified:
-historical data is synthetic, the 37 worked examples are not a holdout, no live
-provider evaluation was performed for the release output, and a Docker image
-build must be verified in the target CI environment. The Compose file forwards
-the provider, model, base URL, timeout, retry, and sampling settings; for Groq,
-provide `ORCHESTRATE_API_KEY`, `ORCHESTRATE_LLM_PROVIDER=groq`, and the
-OpenAI-compatible base URL through the deployment secret/configuration
+historical data is synthetic and the 37 worked examples are not a holdout. The
+release `output.csv` is generated by the deterministic offline planner, which
+matches all 37 worked plans exactly and passes 500/500 independent evaluator
+checks. A live Groq smoke validation exercised the native tool loop on a
+six-case sample; the provider's free-tier 8k tokens-per-minute cap prevents a
+full 500-case live run. Set `ORCHESTRATE_LLM_TPM`, `ORCHESTRATE_LLM_RPM`, and
+`ORCHESTRATE_LLM_MIN_INTERVAL` to the production tier's limits, then re-run the
+full dataset before relying on hosted inference. The Docker image builds
+locally and the container was checked for health, bearer enforcement,
+fail-closed 503, and an end-to-end plan request. The Compose file forwards
+the provider, model, base URL, timeout, retry, pacing, and sampling settings;
+for Groq, provide `ORCHESTRATE_API_KEY`, `ORCHESTRATE_LLM_PROVIDER=groq`, and
+the OpenAI-compatible base URL through the deployment secret/configuration
 mechanism. Review
 [architecture](docs/architecture.md),
 [decision methodology](docs/decision_methodology.md),

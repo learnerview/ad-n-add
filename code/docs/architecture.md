@@ -27,9 +27,11 @@ Evaluator -- independently recomputes the scored run
 
 The agent's allowed tools are `get_campaign_brief`, `inspect_candidate`,
 `inspect_comparison`, and `inspect_creative`. A run is bounded to at most three
-tool calls plus a final model response. Tool arguments are schema-checked,
-responses are size-limited, and all tools read only the request's local
-evidence. The model never receives a generic SQL, shell, browser, or write tool.
+tool calls plus a final model response. OpenAI-compatible providers use native
+tool/function calling; other gateways use a strict JSON action protocol. Tool
+arguments are schema-checked, responses are size-limited, and all tools read
+only the request's local evidence. The model never receives a generic SQL,
+shell, browser, or write tool.
 
 ## Agent-to-optimizer contract
 

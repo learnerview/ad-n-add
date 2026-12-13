@@ -53,6 +53,10 @@ class LLMConfig:
     max_retries: int = 2
     timeout_s: int = 60
     cache_dir: Path = field(default_factory=lambda: Path(".cache/llm"))
+    min_interval_s: float = 0.0
+    max_tokens_per_minute: int = 0
+    max_requests_per_minute: int = 0
+    estimated_tokens_per_call: int = 2000
 
     @classmethod
     def from_env(cls, repo_root: Path) -> "LLMConfig":
@@ -83,6 +87,10 @@ class LLMConfig:
             max_retries=int(os.getenv("ORCHESTRATE_LLM_RETRIES", "2")),
             timeout_s=int(os.getenv("ORCHESTRATE_LLM_TIMEOUT", "60")),
             cache_dir=cache_dir,
+            min_interval_s=float(os.getenv("ORCHESTRATE_LLM_MIN_INTERVAL", "0")),
+            max_tokens_per_minute=int(os.getenv("ORCHESTRATE_LLM_TPM", "0")),
+            max_requests_per_minute=int(os.getenv("ORCHESTRATE_LLM_RPM", "0")),
+            estimated_tokens_per_call=int(os.getenv("ORCHESTRATE_LLM_EST_TOKENS", "2000")),
         )
 
 
@@ -119,6 +127,7 @@ class Config:
     evaluation_dir: Path
     llm: LLMConfig
     service_token: str = ""
+    require_auth: bool = True
     max_batch: int = 500
     log_level: str = "INFO"
     json_logs: bool = True
@@ -142,6 +151,7 @@ class Config:
             ).resolve(),
             llm=LLMConfig.from_env(root),
             service_token=os.getenv("ORCHESTRATE_SERVICE_TOKEN", "").strip(),
+            require_auth=_env_bool("ORCHESTRATE_REQUIRE_AUTH", True),
             max_batch=max(1, _env_int("ORCHESTRATE_MAX_BATCH", 500)),
             log_level=os.getenv("ORCHESTRATE_LOG_LEVEL", "INFO").strip().upper() or "INFO",
             json_logs=_env_bool("ORCHESTRATE_JSON_LOGS", True),
