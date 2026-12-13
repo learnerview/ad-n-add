@@ -23,9 +23,9 @@ _PRICING = {
 
 def _price(model: str) -> Optional[tuple[float, float]]:
     model = (model or "").lower()
-    for key, value in _PRICING.items():
+    for key in sorted(_PRICING, key=len, reverse=True):
         if key in model:
-            return value
+            return _PRICING[key]
     return None
 
 
@@ -106,11 +106,9 @@ class TokenTracker:
             lines += [note, ""]
         if not rows:
             lines += [
-                "No hosted model calls were required for this run. The agent used its",
-                "deterministic evidence/metric/allocation engine plus optional LLM and",
-                "vision hooks (enabled automatically when ORCHESTRATE_API_KEY or a",
-                "provider key is present). All recommendations in this run are",
-                "reproducible offline.",
+                "No hosted model calls were required for this run. The planning service",
+                "used its local evidence-based fallback policy; agentic investigation",
+                "was inactive because no provider-backed model calls were made.",
                 "",
             ]
         lines += [

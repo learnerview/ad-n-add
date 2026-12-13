@@ -1,11 +1,10 @@
-"""Exact constrained allocation for continuous budget decisions.
+"""Constrained allocation for continuous budget decisions.
 
-The published request supplies continuous dollar budgets, per-ad caps, and
-per-scope caps. With those constraints the linear efficiency objective is a
-continuous knapsack; allocating in descending marginal-efficiency order is an
-exact solution, not a heuristic. For discrete fixed-charge variants a
-branch-and-bound hook is exposed, but the scored planner never invents minimum
-spend increments that the request did not supply.
+With no agent priorities, descending marginal efficiency solves the continuous
+linear allocation problem for the supplied budget and caps. When agent
+priorities are supplied, they intentionally take precedence over efficiency;
+the amount calculation is then exact for that preferred order, but is not
+claimed to maximize the historical efficiency objective globally.
 """
 from __future__ import annotations
 
@@ -45,13 +44,39 @@ class AllocationSolution:
 
 @dataclass(frozen=True)
 class ConstrainedAllocationOptimizer:
-    def solve(self, bundle: EvidenceBundle, intent) -> AllocationSolution:
+    def solve(
+        self,
+        bundle: EvidenceBundle,
+        intent,
+        priorities: list[tuple[str, str]] | None = None,
+        deferred: set[tuple[str, str]] | None = None,
+    ) -> AllocationSolution:
         request = bundle.request
         budget = float(request.budget_usd)
-        candidates = [candidate for candidate in bundle.candidates if candidate.fundable]
+        deferred = deferred or set()
+        candidates = [
+            candidate
+            for candidate in bundle.candidates
+            if candidate.fundable and (candidate.ad_id, candidate.scope_id) not in deferred
+        ]
         if request.objective == Objective.NET_VALUE:
             candidates = [candidate for candidate in candidates if candidate.efficiency > 0]
-        candidates.sort(key=lambda candidate: (-candidate.efficiency, candidate.ad_id, candidate.scope_id))
+        priority_index = {
+            key: position
+            for position, key in enumerate(priorities or [])
+        }
+        priority_constrained = any(
+            (candidate.ad_id, candidate.scope_id) in priority_index
+            for candidate in candidates
+        )
+        candidates.sort(
+            key=lambda candidate: (
+                priority_index.get((candidate.ad_id, candidate.scope_id), len(priority_index)),
+                -candidate.efficiency,
+                candidate.ad_id,
+                candidate.scope_id,
+            )
+        )
 
         scope_remaining: dict[str, float] = {}
         allocations: list[Allocation] = []
@@ -88,6 +113,9 @@ class ConstrainedAllocationOptimizer:
             unallocated_usd=_amt(remaining),
             binding_constraints=list(dict.fromkeys(binding)),
             objective_value=objective_value,
+            optimality_status=(
+                "priority_constrained" if priority_constrained else "exact_continuous"
+            ),
         )
 
 

@@ -25,6 +25,7 @@ from .domain import (
     SecondaryRow,
     VideoSegmentRow,
 )
+from .contracts import AgentAdvice
 from .intent import Intent
 
 
@@ -85,7 +86,30 @@ class EvidenceBuilderPort(Protocol):
 class AllocationStrategy(Protocol):
     """Budget allocation policy."""
 
-    def allocate(self, bundle: EvidenceBundle, intent: Intent) -> tuple[list[Allocation], float]: ...
+    def solve(
+        self,
+        bundle: EvidenceBundle,
+        intent: Intent,
+        priorities: list[tuple[str, str]] | None = None,
+        deferred: set[tuple[str, str]] | None = None,
+    ) -> "AllocationResult": ...
+
+    def allocate(
+        self,
+        bundle: EvidenceBundle,
+        intent: Intent,
+        priorities: list[tuple[str, str]] | None = None,
+        deferred: set[tuple[str, str]] | None = None,
+    ) -> tuple[list[Allocation], float]: ...
+
+
+@runtime_checkable
+class AllocationResult(Protocol):
+    allocations: list[Allocation]
+    unallocated_usd: float
+    optimality_status: str
+
+    def to_dict(self) -> dict[str, Any]: ...
 
 
 @runtime_checkable
@@ -126,6 +150,13 @@ class EvidenceRefBuilderPort(Protocol):
         comparisons: list[dict],
         creative: list[dict],
     ) -> list[dict]: ...
+
+
+@runtime_checkable
+class DecisionAgentPort(Protocol):
+    """Uses bounded read-only tools to prioritize evidence-backed candidates."""
+
+    def advise(self, request: Request, bundle: EvidenceBundle, intent: Intent) -> AgentAdvice: ...
 
 
 @runtime_checkable

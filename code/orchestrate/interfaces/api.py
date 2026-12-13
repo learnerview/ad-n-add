@@ -186,8 +186,8 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
         title="Orchestrate Campaign Planning API",
         version=APP_VERSION,
         description=(
-            "Evidence-grounded budget allocation and campaign test design. "
-            "Plans are deterministic and every allocation reconciles to the client budget."
+            "Agentic campaign planning with bounded evidence tools and independent "
+            "budget, eligibility, and metric validation."
         ),
     )
     app.state.container = app_container
@@ -272,8 +272,13 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
         return {
             "version": APP_VERSION,
             "started_at": app_container.started_at,
-            "deterministic": True,
             "llm_enabled": bool(getattr(app_container.llm, "enabled", False)),
+            "planner_mode": (
+                "agentic_with_guardrails"
+                if bool(getattr(app_container.llm, "enabled", False))
+                else "local_evidence_fallback"
+            ),
+            "decision_agent": "bounded_read_only_tools",
             "dataset_fingerprint": app_container.readiness["fingerprint"],
             "counts": app_container.counts(),
             "limits": {"max_batch": cfg.max_batch},

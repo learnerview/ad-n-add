@@ -76,6 +76,7 @@ def test_quality_report_is_written(sample_quality, tmp_path):
     quality.write_report(sample_quality, path, run_summary=sample_quality.full_run)
     text = path.read_text(encoding="utf-8")
     assert "micro-F1 over funded" in text
+    assert "not a holdout" in text
     assert "Funded vs unfunded candidate placement" in text
     assert "Independent evaluator" not in text
 

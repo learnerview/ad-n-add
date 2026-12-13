@@ -119,6 +119,40 @@ class DecisionProposal:
 
 
 @dataclass
+class AgentAdvice:
+    mode: str
+    priorities: list[tuple[str, str]] = field(default_factory=list)
+    priority_evidence: list[dict[str, Any]] = field(default_factory=list)
+    deferred: list[dict[str, Any]] = field(default_factory=list)
+    decision_summary: str = ""
+    tools_used: list[dict[str, Any]] = field(default_factory=list)
+    model_calls: int = 0
+    fallback_reason: Optional[str] = None
+
+    @property
+    def deferred_keys(self) -> set[tuple[str, str]]:
+        return {
+            (item["ad_id"], item["scope_id"])
+            for item in self.deferred
+        }
+
+    def to_dict(self) -> dict:
+        return {
+            "mode": self.mode,
+            "priorities": [
+                {"ad_id": ad_id, "scope_id": scope_id}
+                for ad_id, scope_id in self.priorities
+            ],
+            "priority_evidence": self.priority_evidence,
+            "deferred": self.deferred,
+            "decision_summary": self.decision_summary,
+            "tools_used": self.tools_used,
+            "model_calls": self.model_calls,
+            "fallback_reason": self.fallback_reason,
+        }
+
+
+@dataclass
 class ValidationResult:
     case_id: str
     evidence: str = "pass"
@@ -177,6 +211,7 @@ class ExecutionContext:
 
 
 __all__ = [
+    "AgentAdvice",
     "CreativeObservation",
     "DecisionIssue",
     "DecisionProposal",

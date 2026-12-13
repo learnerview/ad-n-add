@@ -1,15 +1,15 @@
 """Measured quality metrics for the campaign-planning agent.
 
 Allocation is a constrained set-selection problem, not a single-label
-classification problem. The primary supervised metric is therefore micro-F1
-over funded ``(case_id, ad_id, scope_id)`` placements. We also report exact
-plan match, budget error, metric accuracy, comparison/creative/evidence
-coverage, and full-run contract compliance so a high aggregate score cannot
-hide a broken plan.
+classification problem. For comparison with the published worked examples,
+this report includes micro-F1 over funded ``(case_id, ad_id, scope_id)``
+placements, exact plan match, budget error, metric agreement, and
+comparison/creative/evidence coverage. These are compatibility checks against
+examples available during development, not held-out performance estimates.
 
-The only worked ground truth supplied with the challenge is
-``sample_output.csv``. Hidden scored requests have no gold labels available to
-the participant, so this module never presents full-run output as accuracy.
+The challenge supplies ``sample_output.csv`` as worked examples. Hidden scored
+requests have no gold labels available to the participant, so this module
+never presents full-run output as accuracy.
 """
 from __future__ import annotations
 
@@ -323,14 +323,14 @@ def write_report(
         "# Quality Metrics",
         "",
         "Allocation is a constrained set-selection problem, not a single-label",
-        "classification problem. The primary supervised metric is therefore",
-        "**micro-F1 over funded `(case_id, ad_id, scope_id)` placements**. Exact",
-        "plan match, budget error, metric accuracy, comparison/creative/evidence",
-        "coverage, and full-run contract checks are reported separately.",
+        "classification problem. For comparison with the supplied worked",
+        "examples, we report **micro-F1 over funded `(case_id, ad_id, scope_id)` placements**,",
+        "plus exact plan match, budget error, metric accuracy, and other coverage checks.",
+        "The worked examples are not a holdout and these scores do not estimate generalization.",
         "",
-        "## Sample ground truth",
+        "## Worked-example regression (not a holdout)",
         "",
-        f"- Gold cases: {report.gold_cases}",
+        f"- Published worked examples: {report.gold_cases}",
         f"- Generated cases: {report.generated_cases}",
         f"- Contract-valid plans: {report.contract_pass}/{report.gold_cases}",
         f"- Rationale present: {report.rationale_rate:.2%}",
@@ -373,8 +373,9 @@ def write_report(
         "high-precision policy: outcome and secondary reports support metric",
         "claims, binding caps support amounts, and delivery records are cited",
         "only when they explain an unsettled alternative or a requested delivery.",
-        "Scored numbers and creative element labels are deterministic; optional",
-        "model prose is not part of these comparisons.",
+        "Worked-plan metrics are regression checks, not guarantees that a model",
+        "will reproduce the same actions. Agentic priorities and prose may vary;",
+        "review the execution trace and usage report to identify the planner mode.",
         "",
         "## Full scored run",
         "",

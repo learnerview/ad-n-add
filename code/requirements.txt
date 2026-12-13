@@ -1,6 +1,6 @@
 # Complete environment for this solution.
 #
-# The deterministic planning core and CLI use only the Python 3.11+ standard
+# The local planning core and CLI use only the Python 3.11+ standard
 # library. The entries below cover the optional HTTP API, the Stage 1 ML
 # foundation, validation tooling, and the test/lint toolchain, so a clean
 # machine can install this one file and run every documented command.

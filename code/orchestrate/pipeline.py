@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .contracts import EvidenceClaim, EvidenceInventory, ExecutionContext
+from .contracts import AgentAdvice, EvidenceClaim, EvidenceInventory, ExecutionContext
 from .critic import DecisionCritic
 from .decision_audit import build_decision_audit
 from .domain import Allocation, EvidenceBundle, Plan, Request
@@ -20,6 +20,7 @@ from .ports import (
     AllocationPolicy,
     ComparisonBuilderPort,
     CreativeBuilderPort,
+    DecisionAgentPort,
     EvidenceBuilderPort,
     EvidenceRefBuilderPort,
     IntentParserPort,
@@ -35,20 +36,31 @@ class AgentPipeline:
     creative_builder: CreativeBuilderPort
     comparison_builder: ComparisonBuilderPort
     ref_builder: EvidenceRefBuilderPort
+    decision_agent: DecisionAgentPort
     model_enabled: bool = False
 
     def run(self, request: Request) -> Plan:
         intent = self.intent_parser.parse(request)
         bundle = self.evidence_builder.build(request, intent)
+        advice = self.decision_agent.advise(request, bundle, intent)
 
         allocator = self.allocation_policy.select(request, intent)
-        allocations, unallocated = allocator.allocate(bundle, intent)
+        allocation_solution = allocator.solve(
+            bundle,
+            intent,
+            priorities=advice.priorities,
+            deferred=advice.deferred_keys,
+        )
+        allocations = allocation_solution.allocations
+        unallocated = allocation_solution.unallocated_usd
 
         creative = self.creative_builder.build(bundle, intent, allocations)
         comparisons = self.comparison_builder.build(bundle, intent, allocations, unallocated, creative)
         decision_metrics = self._decision_metrics(bundle, allocations, intent)
         evidence_refs = self.ref_builder.build(bundle, allocations, comparisons, creative)
-        rationale = build_rationale(bundle, allocations, unallocated, comparisons, creative)
+        rationale = build_rationale(
+            bundle, allocations, unallocated, comparisons, creative, agent_advice=advice
+        )
         assert_grounded(bundle, allocations, comparisons, creative, evidence_refs, rationale)
         audit = build_decision_audit(bundle, allocations, unallocated, comparisons)
         critique = DecisionCritic(bundle).review(
@@ -63,7 +75,7 @@ class AgentPipeline:
             raise GroundingError("critic blocked the plan: " + "; ".join(critique.issues[:5]))
 
         context = self._execution_context(
-            request, intent, bundle, allocations, comparisons, creative, audit
+            request, intent, bundle, allocations, comparisons, creative, audit, advice
         )
         context.critic_issues = critique.details
         return Plan(
@@ -80,13 +92,17 @@ class AgentPipeline:
                 "candidates": len(bundle.candidates),
                 "eligible_scopes": [s.scope_id for s in bundle.eligible_scopes],
                 "allocated": [(a.ad_variant_id, a.scope_id, a.allocation_usd) for a in allocations],
+                "allocation_solution": allocation_solution.to_dict(),
                 "model_enabled": self.model_enabled,
+                "agentic_decision": advice.to_dict(),
                 "audit": audit,
                 "execution": context.to_dict(),
             },
         )
 
-    def _execution_context(self, request, intent, bundle, allocations, comparisons, creative, audit):
+    def _execution_context(
+        self, request, intent, bundle, allocations, comparisons, creative, audit, advice: AgentAdvice
+    ):
         inventory = EvidenceInventory(
             case_id=request.case_id,
             as_of=request.as_of,
@@ -218,6 +234,14 @@ class AgentPipeline:
         context.invoke("intent_parser", "Normalize the client request and extract constraints.")
         context.invoke("evidence_builder", "Build cutoff-safe candidates from source records.")
         context.invoke("allocator", "Allocate only confirmed, compliant candidates.", allocated=len(allocations))
+        context.invoke(
+            "decision_agent",
+            "Investigate with bounded read-only tools and prioritize or defer eligible candidates.",
+            mode=advice.mode,
+            model_calls=advice.model_calls,
+            tools_used=[tool["tool"] for tool in advice.tools_used],
+            deferred=len(advice.deferred),
+        )
         context.invoke("creative_builder", "Ground creative recommendations in linked assets.", recommendations=len(creative))
         context.invoke("comparison_builder", "Reconstruct completed tests and design proposed tests.", comparisons=len(comparisons))
         return context

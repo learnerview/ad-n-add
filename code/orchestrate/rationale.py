@@ -1,6 +1,7 @@
 """Rationale writer: short, factual, and aligned to the client's constraints."""
 from __future__ import annotations
 
+from .contracts import AgentAdvice
 from .domain import Allocation, EvidenceBundle, Objective, Status
 
 
@@ -10,6 +11,7 @@ def build_rationale(
     unallocated: float,
     comparisons: list[dict],
     creative: list[dict],
+    agent_advice: AgentAdvice | None = None,
 ) -> str:
     request = bundle.request
     index = bundle.candidate_index()
@@ -26,6 +28,7 @@ def build_rationale(
         f"(evidence cutoff {request.as_of})."
     )
 
+    deferred = agent_advice.deferred_keys if agent_advice and agent_advice.mode == "agentic" else set()
     if allocations:
         pieces = []
         for alloc in allocations:
@@ -51,12 +54,25 @@ def build_rationale(
             pieces.append(desc)
         sentences.append("Fund " + "; ".join(pieces) + ".")
     else:
-        sentences.append(_no_allocation_reason(bundle, unallocated))
+        if deferred:
+            sentences.append(
+                f"The agent deferred {len(deferred)} otherwise-fundable placement(s) after "
+                f"request-specific evidence review, so the ${unallocated:g} budget is held "
+                "for human review."
+            )
+        else:
+            sentences.append(_no_allocation_reason(bundle, unallocated))
 
     if unallocated > 0 and allocations:
-        sentences.append(_remaining_unallocated_reason(bundle, allocations, unallocated))
+        if deferred:
+            sentences.append(
+                f"The agent deferred {len(deferred)} otherwise-fundable placement(s); "
+                f"${unallocated:g} remains unallocated pending human review."
+            )
+        else:
+            sentences.append(_remaining_unallocated_reason(bundle, allocations, unallocated))
 
-    rejected = _rejected_sentence(bundle, allocations)
+    rejected = _rejected_sentence(bundle, allocations, deferred)
     if rejected:
         sentences.append(rejected)
 
@@ -173,12 +189,19 @@ def _remaining_unallocated_reason(
     )
 
 
-def _rejected_sentence(bundle: EvidenceBundle, allocations: list[Allocation]) -> str:
+def _rejected_sentence(
+    bundle: EvidenceBundle,
+    allocations: list[Allocation],
+    deferred: set[tuple[str, str]] | None = None,
+) -> str:
     """Explain the closest rejected placements so citations and prose agree."""
     allocated = {(a.ad_variant_id, a.scope_id) for a in allocations}
+    deferred = deferred or set()
     rejected = []
     for cand in bundle.candidates:
         if (cand.ad_id, cand.scope_id) in allocated:
+            continue
+        if (cand.ad_id, cand.scope_id) in deferred:
             continue
         if cand.primary.status != Status.CONFIRMED:
             continue

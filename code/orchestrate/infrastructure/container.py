@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from ..allocator import DefaultAllocationPolicy
+from ..agentic import AgenticDecisionAgent
 from ..application.service import PlanningService
 from ..comparisons import ComparisonBuilder
 from ..config import Config
@@ -26,7 +27,7 @@ from ..repositories import DataStore
 from ..usage import TokenTracker
 from .dataset import readiness
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,7 @@ def build_container(config: Config | None = None, *, enable_llm: bool = True) ->
         creative_builder=CreativeBuilder(store, llm),
         comparison_builder=ComparisonBuilder(store, metrics),
         ref_builder=EvidenceRefBuilder(store),
+        decision_agent=AgenticDecisionAgent(llm, store),
         model_enabled=bool(getattr(llm, "enabled", False)),
     )
     evaluator = Evaluator(store)

@@ -13,7 +13,7 @@ from orchestrate.application.validation import RequestValidationError, validate_
 from orchestrate.config import Config
 from orchestrate.infrastructure.container import build_container
 from orchestrate.infrastructure.dataset import readiness
-from orchestrate.io_utils import COLUMNS, write_output
+from orchestrate.io_utils import COLUMNS, write_agent_traces, write_output
 from orchestrate.ports import EvidenceCatalog, PlanBuilder
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -124,6 +124,20 @@ def test_atomic_csv_writer_uses_contract(tmp_path, container):
     assert not list(tmp_path.glob(".*.tmp"))
 
 
+def test_agent_trace_writer_persists_one_auditable_record_per_plan(tmp_path, container):
+    plans = [
+        container.service.plan_case(case_id)
+        for case_id in ("case_36", "case_37")
+    ]
+    path = tmp_path / "agent_traces.jsonl"
+
+    assert write_agent_traces(plans, path) == 2
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert [row["case_id"] for row in rows] == ["case_36", "case_37"]
+    assert all(row["trace"]["agentic_decision"]["mode"] == "local_evidence_fallback" for row in rows)
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
 def test_readiness_reports_missing_assets(tmp_path):
     report = readiness(tmp_path)
     assert report["ready"] is False
@@ -160,6 +174,9 @@ def test_api_health_plan_batch_and_ad_hoc(container):
     with TestClient(app) as client:
         assert client.get("/healthz").json()["status"] == "ok"
         assert client.get("/readyz").json()["status"] == "ready"
+        meta = client.get("/v1/meta").json()
+        assert meta["planner_mode"] == "local_evidence_fallback"
+        assert meta["decision_agent"] == "bounded_read_only_tools"
         cases = client.get("/v1/cases").json()
         assert cases["count"] == len(container.service.case_ids())
         case_view = client.get("/v1/cases/case_01")

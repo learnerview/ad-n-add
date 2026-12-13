@@ -35,6 +35,28 @@ After implementing the Python starter, run it with the command below.
 python3 code/main.py
 ```
 
+The included planner uses a bounded, model-backed evidence-investigation agent
+when a provider is configured. The agent can inspect request-scoped evidence
+and prioritize or defer verified placements; local code enforces the financial
+and eligibility constraints. Without a provider, the runtime identifies itself
+as using its local evidence fallback. To run without hosted inference:
+
+```bash
+python3 code/main.py --no-llm --quality
+```
+
+See [`code/README.md`](./code/README.md) for setup, agent tools, API usage,
+provider/privacy configuration, tests, and deployment guidance. The
+challenge-owned contract and dataset instructions remain in
+[`problem_statement.md`](./problem_statement.md).
+
+For review without reading the implementation, start with the
+[decision and algorithm reference](./code/docs/decision_reference.md) and
+[reproduction and evaluation guide](./code/docs/reproduction_and_evaluation.md).
+The [architecture](./code/docs/architecture.md) and
+[production governance](./code/docs/production_governance.md) explain the
+component boundaries and deployment limitations.
+
 The blank template at [`dataset/output.csv`](./dataset/output.csv) shows the required header. Submit the `output.csv` generated at the repository root.
 
 ---
@@ -86,6 +108,7 @@ Build and run an evaluator on your agent’s full scored run. Check how the agen
 
 ```text
 evaluation/evaluation.md
+evaluation/agent_traces.jsonl
 evaluation/usage_report.md
 ```
 ---

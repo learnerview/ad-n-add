@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import mimetypes
 import os
 import urllib.error
@@ -18,6 +19,8 @@ from pathlib import Path
 
 from .config import LLMConfig
 from .usage import TokenTracker
+
+logger = logging.getLogger(__name__)
 
 
 class LLMClient:
@@ -43,8 +46,12 @@ class LLMClient:
                 text = self._anthropic(system, user)
             else:
                 text = self._openai(system, user, json_mode)
-        except Exception:
+        except Exception as exc:
             self.tracker.record_failure()
+            logger.warning(
+                "model completion failed",
+                extra={"provider": self.cfg.provider, "model": self.cfg.model, "error_type": type(exc).__name__},
+            )
             return None
         if text:
             self._cache_put("text", system, user, json_mode, text)
@@ -72,8 +79,12 @@ class LLMClient:
                 text = self._anthropic(prompt, "", image=(mime, data))
             else:
                 text = self._openai(prompt, "", False, image=(mime, data))
-        except Exception:
+        except Exception as exc:
             self.tracker.record_failure()
+            logger.warning(
+                "model image request failed",
+                extra={"provider": self.cfg.provider, "model": self.cfg.model, "error_type": type(exc).__name__},
+            )
             return None
         if text:
             self._cache_put("image", str(p), question, None, text)

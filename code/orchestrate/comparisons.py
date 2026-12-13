@@ -293,32 +293,50 @@ class ComparisonBuilder:
                 else "The test-start date falls outside the request's cutoff-to-decision window."
             )
             return
+        proposed["delivery_duration_days"] = None
+        proposed["delivery_duration_status"] = "unknown"
+        proposed["required_delivery_days"] = None
         windows = self._reporting_windows(bundle, ad_id, request)
         if as_of is None or test_date is None:
             proposed["timing_status"] = "unknown"
-            proposed["timing_note"] = "The request date could not be normalized."
+            proposed["timing_note"] = (
+                "The result date could not be normalized, and future delivery duration "
+                "cannot be estimated from the available request data."
+            )
             return
         if not windows:
             proposed["timing_status"] = "unknown"
             proposed["timing_note"] = (
-                "No settled reporting-window length is available for the target metric."
+                "No settled reporting-window length is available for the target metric, "
+                "and future delivery duration cannot be estimated from the available data."
             )
             return
         if len(windows) > 1:
             proposed["timing_status"] = "unknown"
             proposed["timing_note"] = (
-                "The target deliveries use different reporting windows; timing is unresolved."
+                "The target deliveries use different reporting windows, and future delivery "
+                "duration cannot be estimated; overall timing is unresolved."
             )
             return
         days = next(iter(windows))
-        fits = (test_date - as_of).days >= days
+        available_days = (test_date - as_of).days
         proposed["required_reporting_days"] = days
-        proposed["fits_deadline"] = fits
-        proposed["timing_status"] = "feasible" if fits else "infeasible"
-        if not fits:
+        proposed["available_days_before_result"] = available_days
+        if available_days < days:
+            proposed["fits_deadline"] = False
+            proposed["timing_status"] = "infeasible"
             proposed["timing_note"] = (
-                f"The target metric needs {days} reporting days, more than the "
-                f"{(test_date - as_of).days} days available before the requested result date."
+                f"Even with zero delivery days, only {available_days} days are available "
+                f"before the result date and the target metric needs {days} reporting days "
+                "after final delivery. Future delivery duration is unknown."
+            )
+        else:
+            proposed["timing_status"] = "unknown"
+            proposed["timing_note"] = (
+                f"The target metric needs {days} reporting days after final delivery, but "
+                "the request does not specify a test sample size or pacing and the dataset "
+                "cannot estimate future delivery duration. Confirm both delivery and "
+                "reporting time before committing to this result date."
             )
 
     def _reporting_windows(self, bundle, ad_id: str, request) -> set[int]:

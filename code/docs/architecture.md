@@ -1,166 +1,133 @@
-# Architecture
+# Runtime architecture
 
-## Purpose
+## Design goal
 
-This service turns one marketing request into one auditable allocation plan. It
-reads the supplied release pack, reconstructs the evidence available at the
-request's `as_of` cutoff, selects eligible placements, protects the client's
-secondary metric, and writes the exact `output.csv` contract.
+Use an adaptive, model-driven agent to investigate each request and choose
+which evidence should influence the recommendation, while keeping numeric
+execution and external effects bounded. The agent can inspect data and make a
+proposal; it cannot spend money, execute code, or bypass verification.
 
-The design target is not "the most elaborate agent". It is a decision system
-that a reviewer can reproduce, challenge, and operate:
-
-- deterministic by default;
-- explicit about missing or unsettled evidence;
-- unable to spend outside a client budget or approved cap;
-- independently evaluable;
-- safe to run without a hosted model.
-
-## System context
+## Components and request flow
 
 ```text
-CSV requests ──► CLI / HTTP transport ──► PlanningService
-                                             │
-                                             ▼
-                         port-injected AgentPipeline
-          ┌──────────────┬──────────────┬──────────────┐
-          ▼              ▼              ▼              ▼
-     IntentParser   EvidenceBuilder   Allocator   Creative/Comparison/Refs
-          │              │              │              │
-          └──────────────┴──────┬───────┴──────────────┘
-                                ▼
-                           DataStore ports
-                                │
-                                ▼
-              SQLite reports + campaign briefs + media
-                                │
-                                ▼
-                     Plan + audit trace + evaluator
+CLI / FastAPI
+      |
+PlanningService -- validates request and response
+      |
+AgentPipeline
+  1. IntentParser                extracts explicit constraints and task hints
+  2. EvidenceBuilder             builds the cutoff-safe case evidence
+  3. AgenticDecisionAgent        selects read-only investigations; ranks/defers candidates
+  4. AllocationPolicy/Optimizer  turns eligible priorities into constrained amounts
+  5. Creative/Comparison/Refs    builds evidence-backed response content
+  6. Grounding + DecisionCritic  blocks unsupported or inconsistent plans
+      |
+Evaluator -- independently recomputes the scored run
 ```
 
-The evaluator is deliberately outside the planning path. It reloads the source
-records and recomputes eligibility, caps, outcomes, and secondary rates without
-trusting the plan's numbers.
+The agent's allowed tools are `get_campaign_brief`, `inspect_candidate`,
+`inspect_comparison`, and `inspect_creative`. A run is bounded to at most three
+tool calls plus a final model response. Tool arguments are schema-checked,
+responses are size-limited, and all tools read only the request's local
+evidence. The model never receives a generic SQL, shell, browser, or write tool.
 
-## Component map
+## Agent-to-optimizer contract
 
-| Component | Responsibility |
+The decision agent returns only:
+
+- an ordered list of known, fundable `(ad_id, scope_id)` candidates;
+- optional deferrals, each naming a known fundable pair and a brief reason;
+- a short decision summary for the trace.
+
+Every priority and deferral must cite 1-5 report or limit IDs retrieved by
+`inspect_candidate` for that same placement. The priority evidence is recorded
+in the trace. Uninspected, uncited, or cross-candidate decisions are rejected.
+The optimizer chooses all allocation amounts. It uses agent priorities before
+historical efficiency, then respects per-placement and shared-scope caps and
+the client budget. A deferral removes that candidate from the current plan; if
+the remaining supported inventory cannot absorb the budget, the difference
+stays unallocated. Reservation-style net-value planning also keeps its
+positive-value constraint.
+
+With no model priorities, descending historical efficiency is exact for the
+planner's continuous linear allocation objective. When a model priority is
+used, that preference deliberately takes precedence over efficiency; the
+trace marks the solution `priority_constrained`. Neither status proves
+causal lift or a future return.
+
+## Responsibility and dependency boundaries
+
+| Principle | Implementation boundary |
 | --- | --- |
-| `code/orchestrate/domain.py` | Immutable request, scope, delivery, metric, candidate, allocation, and plan values. |
-| `code/orchestrate/ports.py` | Narrow protocols for the catalog, model, allocation policy, and plan builders. |
-| `code/orchestrate/pipeline.py` | Fixed orchestration order; no concrete database or transport dependency. |
-| `code/orchestrate/evidence.py` | Eligible scopes, campaign ads, cutoff deliveries, effective caps, and candidate evidence. |
-| `code/orchestrate/metrics.py` | Single source of truth for confirmation status and metric formulas. |
-| `code/orchestrate/allocator.py` | Greedy and reservation strategies plus the replaceable allocation policy. |
-| `code/orchestrate/comparisons.py` | Completed A/B reconstruction and proposed test design. |
-| `code/orchestrate/creative.py` | Grounded keep/edit/test recommendations with timestamp or copy references. |
-| `code/orchestrate/refs.py` | Claim-scoped evidence-reference assembly for every supported claim. |
-| `code/orchestrate/grounding.py` | Hard pre-emit check for funded support, cap citations, creative sources, and comparison IDs. |
-| `code/orchestrate/rationale.py` | Short client-facing explanation of the plan and unallocated budget. |
-| `code/orchestrate/decision_audit.py` | Audit-only evidence grades, intervals, support counts, and risk flags. |
-| `code/orchestrate/evaluator.py` | Independent per-case verdicts and aggregate report. |
-| `code/orchestrate/quality.py` | Worked-sample supervision metrics and full-run compliance summary. |
-| `code/orchestrate/application/service.py` | Plan, batch, case-read, and evaluation use cases. |
-| `code/orchestrate/infrastructure/container.py` | The only composition root. |
-| `code/orchestrate/interfaces/cli.py` | Batch/sample/check entry point. |
-| `code/orchestrate/interfaces/api.py` | Thin FastAPI transport, auth, health, and readiness. |
+| Single responsibility | Evidence construction, metric reconstruction, allocation, comparison analysis, grounding, delivery, and evaluation live in separate modules. |
+| Open/closed | Allocation strategies and model gateways are selected behind policy/port interfaces, so providers and policies can be replaced without rewriting metric rules. |
+| Liskov substitution | Runtime adapters satisfy the declared ports and can be replaced with test fakes without changing the use-case contract. |
+| Interface segregation | Small ports such as `ModelGateway` and `AllocationPolicy` isolate separate collaborators. `EvidenceCatalog` remains a broader read interface for the pipeline and evaluator. |
+| Dependency inversion | The pipeline depends on port protocols; the composition root supplies filesystem, model, and API/CLI adapters. |
 
-## Request lifecycle
+This is a practical design mapping, not a formal SOLID certification.
 
-1. **Validate the request.** `PlanningService.plan` checks IDs, dates, budget,
-   secondary operator, and metric names before any planning begins.
-2. **Parse intent.** The parser decides whether the question asks for a creative
-   recommendation, a proposed test, or reservation-style net-value planning.
-   Heuristics are the offline baseline; an optional model may enrich wording but
-   cannot change eligibility or amounts.
-3. **Build evidence.** The builder takes eligible scopes for the case, campaign
-   ads, and deliveries on or before `as_of`. It computes spend, qualifying
-   outcomes, secondary rates, and the effective spend cap.
-4. **Select a strategy.** `DefaultAllocationPolicy` chooses greedy allocation or
-   a reservation-aware full-budget option. The strategy only sees evidence.
-5. **Allocate.** Fundable candidates are ranked by observed efficiency, then
-   filled up to the tighter of the ad cap, scope cap, and remaining budget.
-6. **Explain.** Creative recommendations, completed comparisons, proposed tests,
-   evidence references, and the rationale are built from the same evidence.
-7. **Audit.** `Plan.trace["audit"]` records evidence grades, intervals, support
-   counts, and flags. It is metadata and never changes the CSV values.
-8. **Validate the plan.** `validate_plan` enforces the output contract before the
-   writer sees it.
-9. **Write atomically.** The CSV is written to a temporary file, flushed,
-   fsynced, and replaced.
-10. **Evaluate independently.** The scored run recomputes every funded placement
-    and writes one verdict per case.
+Candidate priorities are not forecasts or causal lift estimates. The agent
+cannot turn an unconfirmed outcome or secondary metric into a fundable
+candidate. A deterministic critic and application validation independently
+check the result before it reaches CSV or HTTP output.
 
-## Boundary decisions
+## Model and fallback behavior
 
-### Deterministic core, optional model
+When a provider is configured and enabled, the model participates in
+request-specific investigation and allocation prioritization. Optional creative
+description or prose enhancement may use the same gateway. Provider output is
+untrusted and validated.
 
-The scoring-critical path does not need an LLM. The model gateway is an optional
-adapter for image descriptions and validated creative-prose rewrites. It can
-rewrite only the `proposed_change` and `reason` text; the ad, element, reference,
-source ID, metrics, and allocation remain deterministic. The submitted run
-enabled Groq `openai/gpt-oss-20b`, made 110 successful calls, and accepted 30
-validated rewrites; provider failures and rejected rewrites fell back to
-deterministic prose. A run without a key makes zero hosted calls. Creative prose
-can vary; scored numbers and labels do not.
+When no provider is enabled, or when the agent returns malformed output,
+selects unknown candidates, or encounters a provider failure, the planner
+records an explicit `local_evidence_fallback` status and uses the local
+evidence policy. Exceptions in the remaining planning pipeline are surfaced by
+the service; batch requests isolate individual failures and return a
+conservative no-allocation row only when fallback rows are enabled.
 
-This is a deliberate reliability choice. A marketing budget decision with a
-strict numeric contract is a poor place to accept nondeterministic arithmetic.
+The local fallback is useful for offline operation, challenge reproduction,
+and recovery. It is not presented as an adaptive agent.
 
-### Greedy allocation rather than a black-box optimizer
+## Data boundaries and evidence
 
-The allocator is a constrained set-selection heuristic: rank fundable placements
-by observed efficiency and fill caps. It does not pretend to estimate
-cross-channel elasticity or a global optimum from sparse delivery data. The
-choice is transparent, fast, and exactly reviewable.
+`DataStore` loads the release pack as a read-only snapshot. `EvidenceBuilder`
+limits delivery and report records to `as_of`, resolves eligible scopes and
+approved limits, and attaches report IDs. Tools use the same request-scoped
+candidate inventory; there is no cross-case lookup.
 
-A production portfolio optimizer would need reliable response curves, uncertainty
-estimates, and constraints the challenge data does not provide. That upgrade path
-is described in [decision_methodology.md](decision_methodology.md).
+The execution trace records:
 
-### Ports instead of framework coupling
+- planner mode and fallback reason;
+- model-call count and tool names (not prompt contents);
+- candidate priorities and deferrals;
+- evidence inventory, claims, comparisons, and critic findings.
 
-The pipeline receives interfaces, not a SQLite store or an HTTP request. This
-keeps the core testable and makes the following substitutions possible without
-rewriting business rules:
+The full scored run writes one JSONL record per case to
+`evaluation/agent_traces.jsonl`. It records tool arguments and source IDs, not
+raw prompts or provider credentials. Keep this generated file out of source
+control and include it in the packaged challenge solution.
 
-- a different evidence store;
-- a different allocation policy;
-- a model gateway with a different provider;
-- a queue worker or batch runner instead of the CLI.
+Provider caches contain prompts/responses and must be treated as sensitive
+local data. Production deployments should set a protected cache location or
+disable persistence if policy requires it.
 
-### Audit separate from decision
+## Runtime interfaces
 
-The decision audit is intentionally read-only. It can raise concern about thin
-evidence without silently changing an allocation. That separation matters: a
-risk flag is diagnostic evidence for a human, not a hidden second policy.
+- `orchestrate/application/service.py`: transport-independent plan and batch
+  use cases.
+- `orchestrate/pipeline.py`: typed-port orchestration.
+- `orchestrate/agentic.py`: bounded tool loop and response validation.
+- `orchestrate/optimizer.py` and `allocator.py`: amount calculation and
+  constraint enforcement.
+- `orchestrate/critic.py` and `application/validation.py`: pre-emission
+  invariants.
+- `orchestrate/evaluator.py`: independent scored-run validation.
+- `orchestrate/interfaces/api.py` and `interfaces/cli.py`: delivery adapters.
+- `orchestrate/infrastructure/container.py`: composition root.
 
-## Failure handling
-
-- Invalid request: rejected before planning.
-- One bad batch row: isolated; other cases still complete.
-- Planner exception: a fallback plan leaves the full budget unallocated rather
-  than fabricating spend.
-- Provider exception: deterministic fallback.
-- CSV write failure: partial file is removed; the previous file is not replaced.
-- Missing dataset: readiness fails and the service refuses to start.
-- Model key absent: zero-call deterministic run.
-
-## Determinism
-
-Given the same release pack and request, the default path produces the same
-plan. The full 500-case run is expected to keep the recorded output hash when
-only audit or documentation changes are made.
-
-The release pack is fingerprinted with SHA-256 over relative paths and file
-bytes. `/readyz` exposes that fingerprint so an operator can prove which data
-version produced a plan.
-
-## What this is not
-
-- It is not a causal incrementality estimator.
-- It is not a media-mix model.
-- It is not a multi-agent workflow.
-- It is not an autonomous spender.
-
-Those choices are explained in the methodology and research notes.
+See [decision methodology](decision_methodology.md) for what the data can
+support, the [decision reference](decision_reference.md) for formulas and
+numeric limits, [reproduction and evaluation](reproduction_and_evaluation.md)
+for run claims, and [production governance](production_governance.md) for the
+controls required around hosted inference and client budget recommendations.

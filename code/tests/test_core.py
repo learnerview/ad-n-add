@@ -13,6 +13,7 @@ from orchestrate.evidence import EvidenceBuilder
 from orchestrate.intent import IntentParser
 from orchestrate.metrics import MetricEngine
 from orchestrate.repositories import DataStore
+from orchestrate.usage import _price
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -90,7 +91,10 @@ def test_reservation_picks_at_most_one_full_block(store):
     )
     intent = IntentParser().parse(request)
     bundle = EvidenceBuilder(store, MetricEngine(store)).build(request, intent)
-    allocations, unallocated = DefaultAllocationPolicy().select(request, intent).allocate(bundle, intent)
+    strategy = DefaultAllocationPolicy().select(request, intent)
+    solution = strategy.solve(bundle, intent)
+    allocations, unallocated = solution.allocations, solution.unallocated_usd
+    assert solution.optimality_status == "single_reservation_heuristic"
     assert len(allocations) <= 1
     if allocations:
         assert abs(allocations[0].allocation_usd - request.budget_usd) < 0.011
@@ -105,6 +109,11 @@ def test_all_candidate_deliveries_respect_cutoff(store):
     for cand in bundle.candidates:
         for delivery_id in cand.delivery_ids:
             assert store.delivery_by_id[delivery_id].delivery_date <= request.as_of
+
+
+def test_model_pricing_uses_the_most_specific_model_identifier():
+    assert _price("gpt-4o-mini") == (0.15, 0.60)
+    assert _price("vendor/gpt-4o") == (2.5, 10.0)
 
 
 class _FakeLLM:

@@ -1,172 +1,141 @@
-# Research notes and interview guide
+# System rationale and interview guide
 
-## Research scope
+This guide is a concise explanation of the actual implementation and its
+verified limits. Use the [decision reference](decision_reference.md) for the
+complete formulas and the [reproduction guide](reproduction_and_evaluation.md)
+for exact run evidence.
 
-The review focused on five questions:
+## Product decision
 
-1. What separates a credible marketing decision from a dashboard ranking?
-2. When should an agent use experiments versus observational measurement?
-3. What does a production agent need beyond a prompt and a tool loop?
-4. Which security, privacy, and governance controls are expected in 2026?
-5. Which advanced methods are justified by this dataset, and which are not?
+The planner optimizes the client's stated qualifying outcome subject to its
+secondary metric, eligible placement, spend caps, and remaining budget. It
+does not maximize clicks as a proxy, forecast causal lift from observational
+history, or execute an ad purchase. Unsupported spend remains unallocated.
 
-## Sources reviewed
+## Why use a bounded agent
 
-- London Research Centre for Marketing AI, causal inference and marketing
-  incrementality:
-  <https://londonresearchcentreformarketingai.org.uk/research/009-causal-inference-marketing-incrementality>
-- Springer, open-source marketing-mix modeling and decision support (2026):
-  <https://link.springer.com/article/10.1007/s40547-026-00161-4>
-- Microsoft Cloud Adoption Framework, operational standards for AI agents:
-  <https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ai-agents/operational-standards>
-- Berkeley CLTC, Agentic AI Risk Management Standards Profile:
-  <https://cltc.berkeley.edu/publication/agentic-ai-risk-profile>
-- OWASP Top 10 for Agentic Applications 2026:
-  <https://genai.owasp.org/top-10-for-agentic-applications-2026>
-- OpenTelemetry GenAI semantic conventions:
-  <https://github.com/open-telemetry/semantic-conventions-genai/releases>
-- Decentriq, privacy-safe measurement and clean rooms:
-  <https://www.decentriq.com/article/clean-rooms-privacy-safe-media-measurement>
+Keyword rules alone cannot interpret every phrasing or determine which
+request-specific evidence matters. When enabled, a language-model agent can
+inspect a brief, a candidate, a completed comparison, or creative details, and
+then suggest an order or defer a candidate. It has at most three read-only
+tool calls plus one final response. Every priority and deferral requires 1-5
+source IDs retrieved for that same ad/scope.
 
-## What the research changed
+The model cannot add a candidate, set a dollar amount, change a computed metric,
+override a cap or limit, or execute a campaign. The deterministic local
+allocator applies amounts. If the agent fails validation or provider calls
+fail, the trace explicitly records local fallback. This makes the language
+model a bounded decision participant rather than the whole system.
 
-### Adopted
+## Exact rules worth knowing
 
-- **Cutoff discipline and provenance.** Every claim must trace to records
-  available by `as_of`, with a source ID.
-- **Experiment-aware comparisons.** Completed comparisons are reconstructed from
-  their arms; a changed element gets credit only when the design isolates it.
-- **Explicit decision rules.** Proposed tests state what changes, what stays
-  fixed, and what result would switch the plan.
-- **Conservative action.** Unsupported or unsettled spend remains unallocated.
-- **Independent evaluation.** The evaluator recomputes from source records
-  instead of trusting the plan.
-- **Audit metadata.** Evidence grades, secondary-rate intervals, support counts,
-  and risk flags make uncertainty visible without changing the approved spend.
-- **Operational guardrails.** Readiness fingerprint, structured logs, request
-  correlation, read-only container, non-root user, optional bearer auth, and
-  deterministic fallback.
-- **Security and privacy by default.** No hosted calls without a key; no secrets
-  in logs or archives; model output cannot alter numeric decisions.
+| Rule | Current implementation |
+| --- | --- |
+| Fundable candidate | Eligible client ad/scope; positive historical spend; confirmed primary metric with positive outcomes; confirmed secondary metric meeting the requested operator/limit; positive or unbounded effective cap. |
+| Priority/defer provenance | 1-5 outcome, secondary, or limit source IDs retrieved from `inspect_candidate` for the same pair; all cited pairs must have been inspected. |
+| Allocation order | Agent priority first, then descending observed efficiency, then ad ID and scope ID. With model priorities, trace status is `priority_constrained`. |
+| Budget rounding | Allocation amounts rounded to cents; allocation plus residual reconciles within `$0.011`. |
+| Agent response | At most 3 tools, 12,000 response characters, 360 summary characters, 20-180 defer-reason characters, 100 characters per tool argument. |
+| A/B primary interval | 400 delivery-bootstrap resamples, fixed seed `73`, percentile 95% interval, omitted with fewer than 20 finite draws. Effect is arm B minus arm A. |
+| A/B secondary interval | Normal approximation with `z = NormalDist().inv_cdf(0.975)` for percentage-point risk difference; omitted unless both arms have positive numerators and denominators. |
+| Quality tolerances | Budget and matching allocation amounts: `$0.011`; worked-example metric values: `0.02`. These are comparison tolerances, not business thresholds. |
+| Offline features | 44 columns (14 categorical, 30 numeric); 19 describe post-delivery activity. The offline models are not used in runtime allocation. |
 
-### Evaluated but not used in the scored path
+`decision_reference.md` documents statuses, metrics, limits, reservation
+formula, test costs, creative behavior, all feature names, and the offline
+training setup.
 
-- **Multi-agent orchestration.** The task is a bounded single-request pipeline.
-  A planner/executor/critic swarm would add latency, cost, and failure modes
-  without improving the numeric contract.
-- **Autonomous tool loop.** The evidence sources are a fixed local release pack.
-  Unrestricted tool selection would increase risk and reduce reproducibility.
-- **Media-mix modeling.** The release pack is a short, campaign-level delivery
-  snapshot with sparse channels and no long enough time series for a credible
-  MMM. A fitted MMM here would be a false precision claim.
-- **Synthetic training labels.** They would not validate hidden-set behavior and
-  could contaminate the only supplied ground truth. The solution therefore keeps
-  the 37 worked sample plans as the only supervised evaluation set.
-- **Bayesian response curves in the allocator.** The data does not support stable
-  per-placement saturation curves. The audit reports descriptive intervals
-  instead of pretending to have posterior decision guarantees.
-- **Global portfolio optimization.** Cross-channel cannibalization and
-  elasticity are not identified in this dataset. Greedy constrained selection is
-  the honest choice.
+## Consistent precision/recall position
 
-### Roadmap if real data were available
+The funding policy intentionally favors precision over recall because an
+unsupported placement or known secondary-limit breach can cause direct
+financial and client harm. The accepted failure mode is missing a potentially
+good opportunity and leaving budget unused. Monitor unallocated budget,
+fundable alternatives, and agent deferrals. Do not weaken the hard evidence
+gate merely to raise recall.
 
-1. Randomized geo holdouts or switchbacks for incrementality.
-2. Pre-registered power calculations and decision rules.
-3. Hierarchical Bayesian response curves with credible intervals.
-4. Calibration between experiments, MMM, and always-on attribution.
-5. Constrained portfolio optimization under uncertainty.
-6. Privacy-safe clean-room measurement for partner data.
-7. Continuous drift monitoring and periodic re-evaluation.
+The sample precision/recall and micro-F1 scores compare against public worked
+examples; they are not holdout performance or live-agent accuracy. The
+500-case evaluator checks implemented compliance rules, not a gold business
+decision.
 
-## Why the solution is a real decision system
+## Model and feature boundary
 
-The problem is not "classify an ad". It is a constrained decision under
-uncertainty:
+The runtime does not use a trained tabular model or numeric classifier
+threshold to allocate. Optional offline models estimate historical observed
+outcomes; they include spend and engagement features measured after delivery.
+They are not pre-decision or causal response models. Training selects a
+diagnostic regressor by lowest campaign-holdout MAE (25% campaign holdout,
+seed `7`); case holdout uses seed `11`, and temporal validation splits at
+`2026-06-01`. The secondary classifier's diagnostic threshold is `0.5`, but
+the classifier remains disabled for financial decisions.
 
-- the client has a fixed budget;
-- the primary goal and a protected secondary metric can conflict;
-- evidence arrives late and unevenly;
-- spend caps are per scope and per ad;
-- creative changes need a test design, not just a suggestion.
+## Evaluation facts to state precisely
 
-This implementation handles those constraints explicitly. It does not hide them
-inside a model score.
+For the documented release, run `python code/main.py --no-llm --quality`:
 
-## Ten-minute walkthrough
+- 500/500 scored rows were produced and passed the independent implemented
+  checks.
+- All 37 public worked-example plans matched their allocation sets and amounts
+  in the regression report.
+- The final usage report records zero hosted model calls and zero tokens.
+- Agentic behavior is covered by mocked tests; no hosted-model quality or
+  business-lift evaluation was run.
 
-1. **Frame the decision.** One request, one budget, one primary metric, one
-   secondary limit, one cutoff.
-2. **Show the evidence path.** Eligible scopes, campaign ads, deliveries before
-   `as_of`, latest settled outcome and secondary snapshots, effective cap.
-3. **Show the allocation rule.** Fund confirmed and compliant placements by
-   observed efficiency up to cap and budget; leave the rest unallocated.
-4. **Show the explanation.** Completed comparison, proposed test, creative
-   recommendation, evidence references, rationale.
-5. **Show the independent check.** The evaluator recomputes the same facts and
-   validates budget, caps, statuses, and limit flags.
-6. **Show the quality evidence.** 37/37 exact sample allocations; 100% funded
-   placement F1; 500/500 evaluator pass; 500/500 budget reconciliation.
-7. **Show the operational story.** CLI, API, Docker, readiness fingerprint,
-   structured logs, optional auth, deterministic model fallback.
-8. **State the limits.** Observational association is not causal lift; there is
-   no MMM; the optimizer is a constrained heuristic; hidden gold labels are not
-   available.
+Do not call the first two numbers "accuracy" or evidence of generalization.
+For the latest test count and all current totals, use the generated
+`evaluation/implementation_report.md`, `quality_metrics.md`, and
+`usage_report.md`; never quote figures from an earlier run.
 
-## Likely interview questions
+## Short interview answers
 
-**Why not use an LLM for allocation?**
-Because the contract is numeric and auditable. A model can describe an image or
-rewrite validated creative prose, but it cannot reliably recompute caps, settled
-metrics, and budget arithmetic. The submitted run used Groq for creative prose;
-the allocation and scored labels remain deterministic.
+**Why not deterministic end to end?**
 
-**Why greedy allocation?**
-It is transparent and respects the actual constraints. The data does not identify
-saturation curves or cross-channel cannibalization, so a more complex optimizer
-would add unsupported assumptions. The extension point is clean if better data
-arrives.
+The agent can choose which evidence to inspect and express a contextual
+preference. Code is deterministic where correctness is contractual: cutoff,
+metrics, eligibility, caps, budget arithmetic, provenance checks, and output
+validation.
 
-**How do you avoid look-ahead bias?**
-Every delivery, outcome, secondary, limit, segment, and comparison row is filtered
-by its report date against `as_of`. A result that settles later is not confirmed.
+**How do you prevent hallucinations?**
 
-**How do you handle a pending result?**
-It is excluded from funding. It can still appear in decision metrics with a
-pending or partial-window status so the reviewer sees why it was not funded.
+There is no absolute hallucination guarantee. Funded choices are bound to
+retrieved campaign evidence, the model's priority/defer source IDs must match
+the exact inspected candidate, local arithmetic is not generated by the model,
+and grounding plus critic/evaluator checks block known contradictions.
+Natural-language creative claims still need human review.
 
-**What is the biggest causal limitation?**
-Observed cost per outcome is associational. Targeting, seasonality, auction
-selection, and reporting differences can confound it. The system says this
-explicitly and uses completed comparisons when available.
+**What is the precision/recall trade-off?**
 
-**How do you know the agent is correct?**
-Three layers: plan validation, an independent evaluator that recomputes from raw
-records, and supervised quality metrics on the 37 worked samples. Full-run
-compliance is reported separately because hidden gold labels are unavailable.
+The allocation gate is precision-first: reject unsupported funding, accept
+that a good alternative may be missed, and monitor missed eligible options and
+unallocated dollars. Do not change that policy case by case.
 
-**What happens if the model provider fails?**
-The deterministic path still produces the plan. Provider errors fall back; they
-do not fail the request or change allocation.
+**What was actually evaluated?**
 
-**How do you handle a bad batch row?**
-Each row is isolated. A failure produces a fallback plan that leaves the full
-budget unallocated, and the rest of the batch continues. `--fail-fast` is
-available for development.
+The 37 public worked examples are compatibility regressions, and the 500
+scored requests are checked for implemented constraints without gold labels.
+Neither establishes hidden-case accuracy, provider quality, or business lift.
 
-**How is the service secured?**
-Optional bearer auth on case and plan routes, non-root read-only container,
-read-only dataset, no secrets in logs, no hosted calls by default, and a model
-boundary that cannot change numbers.
+**Is this ready for autonomous production?**
 
-**What would you build next?**
-Randomized incrementality tests, hierarchical Bayesian response curves, MMM
-calibration, portfolio optimization under uncertainty, and privacy-safe
-measurement. Each requires data this challenge does not provide.
+No. It is an auditable challenge submission and recommendation service, not a
+production-certified or autonomous buying system. Synthetic data, lack of
+prospective/causal validation, no live provider evaluation, and deployment
+authentication, data-retention, and Docker-CI checks must be addressed before
+real client use. Keep human approval mandatory.
 
-## Short answer for "is this production quality?"
+## Design review questions
 
-It is production-minded for the scope of the challenge: deterministic, tested,
-containerized, observable, evaluable, and explicit about its limits. It is not a
-claim that observational data proves incrementality, and it does not pretend to
-be a full MMM or autonomous media buyer.
+1. Can each allocation be traced to the correct cutoff-safe reports and a
+   matching rationale?
+2. Did every accepted model preference cite source IDs from the matching
+   candidate inspection?
+3. Were secondary report windows compatible and the client's exact limit met?
+4. Did the model priority alter the efficiency order, and does the trace say
+   `priority_constrained`?
+5. Are provider retention, latency, usage costs, and fallback rates approved?
+6. Are any causal or generalization claims supported by a prospective design?
+
+See [architecture](architecture.md), [decision methodology](decision_methodology.md),
+and [production governance](production_governance.md) for implementation and
+deployment detail.

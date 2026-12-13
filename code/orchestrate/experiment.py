@@ -252,7 +252,7 @@ class ExperimentAnalyzer:
         b_units = self._delivery_units(request, b_rows)
         if not a_units or not b_units:
             return None
-        effect = self._metric_from_units(a_units, request) - self._metric_from_units(b_units, request)
+        effect = self._metric_from_units(b_units, request) - self._metric_from_units(a_units, request)
         if not math.isfinite(effect):
             return None
         rng = random.Random(73)
@@ -260,7 +260,7 @@ class ExperimentAnalyzer:
         for _ in range(400):
             a_sample = [a_units[rng.randrange(len(a_units))] for _ in a_units]
             b_sample = [b_units[rng.randrange(len(b_units))] for _ in b_units]
-            value = self._metric_from_units(a_sample, request) - self._metric_from_units(b_sample, request)
+            value = self._metric_from_units(b_sample, request) - self._metric_from_units(a_sample, request)
             if math.isfinite(value):
                 draws.append(value)
         if len(draws) < 20:
@@ -271,7 +271,7 @@ class ExperimentAnalyzer:
             "upper": round(draws[int(0.975 * (len(draws) - 1))], 4),
             "method": "delivery_bootstrap_percentile",
             "resamples": len(draws),
-            "direction": f"{arm_a} minus {arm_b}",
+            "direction": f"{arm_b} minus {arm_a}",
         }
 
     def _delivery_units(self, request, rows: list) -> list[tuple[float, int, Optional[float]]]:

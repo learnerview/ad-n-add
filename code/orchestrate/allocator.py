@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from .domain import Allocation, EvidenceBundle, Objective, Request
 from .intent import Intent
-from .optimizer import ConstrainedAllocationOptimizer
+from .optimizer import AllocationSolution, ConstrainedAllocationOptimizer
 
 
 def _amt(value: float) -> float:
@@ -19,17 +19,33 @@ def _amt(value: float) -> float:
 
 @dataclass
 class GreedyAllocator:
-    """Exact continuous optimizer used by the default policy.
+    """Continuous optimizer used by the default policy.
 
-    The historical name is retained for compatibility. The underlying solver
-    proves optimality for the supplied continuous caps; it is not a
-    first-fit heuristic even though the allocation order is greedy.
+    The historical name is retained for compatibility. Without agent
+    priorities, descending efficiency is exact for continuous caps. With
+    priorities, the solver honors that order and reports a priority-constrained
+    solution rather than claiming global efficiency optimality.
     """
 
     optimizer: ConstrainedAllocationOptimizer = ConstrainedAllocationOptimizer()
 
-    def allocate(self, bundle: EvidenceBundle, intent: Intent) -> tuple[list[Allocation], float]:
-        solution = self.optimizer.solve(bundle, intent)
+    def solve(
+        self,
+        bundle: EvidenceBundle,
+        intent: Intent,
+        priorities: list[tuple[str, str]] | None = None,
+        deferred: set[tuple[str, str]] | None = None,
+    ) -> AllocationSolution:
+        return self.optimizer.solve(bundle, intent, priorities, deferred)
+
+    def allocate(
+        self,
+        bundle: EvidenceBundle,
+        intent: Intent,
+        priorities: list[tuple[str, str]] | None = None,
+        deferred: set[tuple[str, str]] | None = None,
+    ) -> tuple[list[Allocation], float]:
+        solution = self.solve(bundle, intent, priorities, deferred)
         return solution.allocations, solution.unallocated_usd
 
 
@@ -37,17 +53,62 @@ class GreedyAllocator:
 class ReservationAllocator:
     """Pick at most one full-budget reservation with positive projected value."""
 
-    def allocate(self, bundle: EvidenceBundle, intent: Intent) -> tuple[list[Allocation], float]:
+    def solve(
+        self,
+        bundle: EvidenceBundle,
+        intent: Intent,
+        priorities: list[tuple[str, str]] | None = None,
+        deferred: set[tuple[str, str]] | None = None,
+    ) -> AllocationSolution:
         request = bundle.request
         budget = float(request.budget_usd)
-        options = [c for c in bundle.candidates if c.fundable and (c.projected_net_usd or 0) > 0]
-        options.sort(key=lambda c: (c.projected_net_usd or 0, -c.spend_usd), reverse=True)
+        deferred = deferred or set()
+        options = [
+            c for c in bundle.candidates
+            if c.fundable
+            and (c.ad_id, c.scope_id) not in deferred
+            and (c.projected_net_usd or 0) > 0
+        ]
+        priority_index = {key: position for position, key in enumerate(priorities or [])}
+        options.sort(
+            key=lambda c: (
+                priority_index.get((c.ad_id, c.scope_id), len(priority_index)),
+                -(c.projected_net_usd or 0),
+                c.spend_usd,
+                c.ad_id,
+                c.scope_id,
+            )
+        )
         for c in options:
             cap = c.cap_usd if c.cap_usd is not None else budget
             amount = _amt(min(budget, cap))
             if amount > 0:
-                return [Allocation(c.ad_id, c.scope_id, amount)], _amt(budget - amount)
-        return [], _amt(budget)
+                priority_constrained = (c.ad_id, c.scope_id) in priority_index
+                return AllocationSolution(
+                    allocations=[Allocation(c.ad_id, c.scope_id, amount)],
+                    unallocated_usd=_amt(budget - amount),
+                    objective_value=float(c.projected_net_usd or 0.0),
+                    optimality_status=(
+                        "priority_constrained_reservation"
+                        if priority_constrained
+                        else "single_reservation_heuristic"
+                    ),
+                )
+        return AllocationSolution(
+            allocations=[],
+            unallocated_usd=_amt(budget),
+            optimality_status="single_reservation_heuristic",
+        )
+
+    def allocate(
+        self,
+        bundle: EvidenceBundle,
+        intent: Intent,
+        priorities: list[tuple[str, str]] | None = None,
+        deferred: set[tuple[str, str]] | None = None,
+    ) -> tuple[list[Allocation], float]:
+        solution = self.solve(bundle, intent, priorities, deferred)
+        return solution.allocations, solution.unallocated_usd
 
 
 @dataclass(frozen=True)

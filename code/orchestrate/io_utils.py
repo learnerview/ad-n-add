@@ -88,6 +88,40 @@ def write_output(plans: Iterable[Plan], path: Path) -> int:
     return count
 
 
+def write_agent_traces(plans: Iterable[Plan], path: Path) -> int:
+    """Write one compact, auditable execution trace per planned case atomically."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    count = 0
+    tmp_name = ""
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w",
+            newline="",
+            encoding="utf-8",
+            dir=str(path.parent),
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_name = fh.name
+            for plan in plans:
+                record = {"case_id": plan.case_id, "trace": plan.trace}
+                fh.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+                count += 1
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        if tmp_name:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+        raise
+    return count
+
+
 def _row(plan: Plan) -> list:
     allocations = [
         {

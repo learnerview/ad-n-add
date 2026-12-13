@@ -10,9 +10,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
+def _is_checkout_code_dir(package_root: Path) -> bool:
+    return (
+        package_root.name.casefold() == "code"
+        and (package_root.parent / "dataset").is_dir()
+    )
+
+
 def _default_repo_root() -> Path:
-    # code/orchestrate/config.py -> orchestrate -> code -> repo root
-    return Path(__file__).resolve().parent.parent.parent
+    package_root = Path(__file__).resolve().parent.parent
+    return package_root.parent if _is_checkout_code_dir(package_root) else package_root
 
 
 def _load_dotenv(root: Path) -> None:
@@ -120,12 +127,18 @@ class Config:
     def load(cls, repo_root: Path | None = None) -> "Config":
         root = (Path(repo_root) if repo_root else _default_repo_root()).resolve()
         _load_dotenv(root)
+        package_root = Path(__file__).resolve().parent.parent
+        evaluation_dir = (
+            root / "code" / "evaluation"
+            if _is_checkout_code_dir(package_root)
+            else root / "evaluation"
+        )
         return cls(
             repo_root=root,
             dataset_dir=_env_path("ORCHESTRATE_DATASET_DIR", root / "dataset", root).resolve(),
             output_path=_env_path("ORCHESTRATE_OUTPUT_PATH", root / "output.csv", root).resolve(),
             evaluation_dir=_env_path(
-                "ORCHESTRATE_EVALUATION_DIR", root / "code" / "evaluation", root
+                "ORCHESTRATE_EVALUATION_DIR", evaluation_dir, root
             ).resolve(),
             llm=LLMConfig.from_env(root),
             service_token=os.getenv("ORCHESTRATE_SERVICE_TOKEN", "").strip(),

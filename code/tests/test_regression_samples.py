@@ -1,8 +1,7 @@
-"""Regression lock: the agent must reproduce every worked sample plan.
+"""Compatibility regression: compare output with each published worked plan.
 
-These assertions are the strongest signal that the evidence, metric, and
-allocation policy generalises, because the 37 sample plans are the only ground
-truth supplied with the challenge.
+The samples are examples available during development, not a held-out test of
+generalization. The scored requests have no public gold labels.
 """
 from __future__ import annotations
 

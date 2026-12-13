@@ -590,23 +590,59 @@ class Evaluator:
         decision_date = parse_flexible_date(comp.get("decision_deadline") or request.decision_deadline)
         kind = comp.get("test_deadline_kind") or intent.test_deadline_kind
         expected_timing = None
-        if test_date is not None and as_of is not None:
-            if kind != "result" and decision_date is not None:
-                expected_timing = as_of <= test_date <= decision_date
-            elif kind == "result":
-                target = None
-                for arm_text in comp.get("arms") or []:
-                    match = re.search(r"\b(ad_[A-Za-z0-9_-]+)\b", str(arm_text))
-                    if match:
-                        target = match.group(1)
-                        break
-                days = self._reporting_days(request, target) if target else None
-                if days is not None:
-                    expected_timing = (test_date - as_of).days >= days
-                    required = comp.get("required_reporting_days")
-                    if not _same_count(required, days):
-                        v.issues.append("required_reporting_days does not match source windows")
+        result_deadline = kind == "result" and bool(comp.get("test_deadline"))
+        if result_deadline:
+            if (
+                comp.get("delivery_duration_status") != "unknown"
+                or comp.get("delivery_duration_days") is not None
+                or comp.get("required_delivery_days") is not None
+            ):
+                v.issues.append("unsupported future delivery duration was reported")
+                v.reasoning = "fail"
+            target = None
+            for arm_text in comp.get("arms") or []:
+                match = re.search(r"\b(ad_[A-Za-z0-9_-]+)\b", str(arm_text))
+                if match:
+                    target = match.group(1)
+                    break
+            days = self._reporting_days(request, target) if target else None
+            status = comp.get("timing_status")
+            if test_date is None or as_of is None or days is None:
+                if (
+                    status != "unknown"
+                    or "fits_deadline" in comp
+                    or "timing_feasible" in comp
+                ):
+                    v.issues.append("result feasibility must remain unknown without complete timing evidence")
+                    v.reasoning = "fail"
+            else:
+                available_days = (test_date - as_of).days
+                if not _same_count(comp.get("available_days_before_result"), available_days):
+                    v.issues.append("available result days do not match the request dates")
+                    v.reasoning = "fail"
+                if not _same_count(comp.get("required_reporting_days"), days):
+                    v.issues.append("required_reporting_days does not match source windows")
+                    v.reasoning = "fail"
+                if available_days < days:
+                    expected_timing = False
+                    if status != "infeasible":
+                        v.issues.append("result deadline is infeasible even before delivery time")
                         v.reasoning = "fail"
+                elif (
+                    status != "unknown"
+                    or "fits_deadline" in comp
+                    or "timing_feasible" in comp
+                ):
+                    v.issues.append("result feasibility cannot be confirmed without delivery duration")
+                    v.reasoning = "fail"
+        elif test_date is not None and as_of is not None and decision_date is not None:
+            expected_timing = as_of <= test_date <= decision_date
+        timing_status = comp.get("timing_status")
+        if timing_status is not None and timing_status not in (
+            "feasible", "infeasible", "start_feasible", "start_infeasible", "start_only", "unknown"
+        ):
+            v.issues.append("invalid timing_status")
+            v.reasoning = "fail"
         if "fits_deadline" in comp:
             feasible = comp.get("fits_deadline")
             if not isinstance(feasible, bool):
@@ -614,12 +650,6 @@ class Evaluator:
                 v.reasoning = "fail"
             elif expected_timing is not None and feasible != expected_timing:
                 v.issues.append("fits_deadline does not match deadlines")
-                v.reasoning = "fail"
-            status = comp.get("timing_status")
-            if status is not None and status not in (
-                "feasible", "infeasible", "start_feasible", "start_infeasible", "start_only", "unknown"
-            ):
-                v.issues.append("invalid timing_status")
                 v.reasoning = "fail"
         if "timing_feasible" in comp:
             feasible = comp.get("timing_feasible")

@@ -8,6 +8,7 @@ evaluation/evaluation.md
 code/evaluation/evaluation.md
 code/evaluation/usage_report.md
 code/evaluation/quality_metrics.md
+code/evaluation/agent_traces.jsonl
 
 # Local secrets and environment
 .env

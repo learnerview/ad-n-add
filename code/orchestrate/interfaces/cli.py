@@ -12,7 +12,7 @@ from .. import quality
 from ..config import Config
 from ..infrastructure.container import build_container
 from ..infrastructure.logging import configure_logging, get_logger
-from ..io_utils import read_requests, write_output
+from ..io_utils import read_requests, write_agent_traces, write_output
 
 logger = get_logger(__name__)
 
@@ -22,7 +22,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--input", choices=["scored", "sample"], default="scored")
     parser.add_argument("--limit", type=int, default=0, help="plan only the first N requests")
     parser.add_argument("--out", default="", help="output CSV path")
-    parser.add_argument("--no-llm", action="store_true", help="force the deterministic path")
+    parser.add_argument(
+        "--no-llm",
+        action="store_true",
+        help="force the local evidence fallback",
+    )
     parser.add_argument("--no-evaluate", action="store_true", help="skip the scored evaluator report")
     parser.add_argument("--quality", action="store_true", help="write sample-gold and full-run quality metrics")
     parser.add_argument("--fail-fast", action="store_true", help="abort on the first failed case")
@@ -74,6 +78,11 @@ def main(argv: list[str] | None = None) -> int:
                 extra={"case_id": failure.case_id, "error_type": failure.error_type},
             )
 
+    if args.input == "scored" and not args.limit:
+        trace_path = cfg.evaluation_dir / "agent_traces.jsonl"
+        trace_count = write_agent_traces(result.plans, trace_path)
+        print(f"Agent traces: {trace_count} -> {trace_path}")
+
     evaluator_passed = None
     evaluator_total = None
     if args.input == "scored" and not args.no_evaluate and not args.limit and not result.failures:
@@ -86,16 +95,19 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.input == "scored" and not args.limit:
         usage_path = cfg.evaluation_dir / "usage_report.md"
-        if container.tracker.totals()["calls"]:
-            note = (
-                "This run used the deterministic evidence/metric/allocation engine plus hosted "
-                "model enrichment for validated creative prose."
-            )
-        else:
-            note = (
-                "This run used only the deterministic evidence/metric/allocation engine. "
-                "Hosted LLM/vision calls run only when a provider key is configured."
-            )
+        agentic_cases = sum(
+            plan.trace.get("agentic_decision", {}).get("mode") == "agentic"
+            for plan in result.plans
+        )
+        fallback_cases = sum(
+            plan.trace.get("agentic_decision", {}).get("mode") == "local_evidence_fallback"
+            for plan in result.plans
+        )
+        note = (
+            f"Planner modes in this run: {agentic_cases} agentic decisions and "
+            f"{fallback_cases} local evidence fallbacks. Hosted calls, if any, are "
+            "listed below; use the per-case trace to review tool choices and fallback reasons."
+        )
         container.tracker.write_report(usage_path, len(requests), note)
         print(f"Usage report -> {usage_path}")
 
