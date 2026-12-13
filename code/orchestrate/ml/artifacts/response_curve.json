@@ -1,0 +1,106 @@
+{
+  "causal_identified": false,
+  "caveat": "Observed cross-sectional spend/outcome association. No within-cell spend variation is available, so this is not an incremental response curve and must not be used for causal claims.",
+  "points": [
+    {
+      "lower_outcomes_per_dollar": 0.19239815476849464,
+      "mean_outcomes": 19.045871559633028,
+      "mean_outcomes_per_dollar": 0.20357732368051037,
+      "mean_spend": 94.25477064220186,
+      "n": 109,
+      "spend_high": 110.92,
+      "spend_low": 46.25,
+      "upper_outcomes_per_dollar": 0.21574363019489218
+    },
+    {
+      "lower_outcomes_per_dollar": 0.1889737017391453,
+      "mean_outcomes": 44.018181818181816,
+      "mean_outcomes_per_dollar": 0.20343460608536482,
+      "mean_spend": 211.79990909090907,
+      "n": 110,
+      "spend_high": 298.44,
+      "spend_low": 111.76,
+      "upper_outcomes_per_dollar": 0.21809123357396093
+    },
+    {
+      "lower_outcomes_per_dollar": 0.17113190181108326,
+      "mean_outcomes": 64.69444444444444,
+      "mean_outcomes_per_dollar": 0.18314746521163697,
+      "mean_spend": 354.06703703703715,
+      "n": 108,
+      "spend_high": 400.56,
+      "spend_low": 300.72,
+      "upper_outcomes_per_dollar": 0.19435586157495485
+    },
+    {
+      "lower_outcomes_per_dollar": 0.1649176438090337,
+      "mean_outcomes": 80.91588785046729,
+      "mean_outcomes_per_dollar": 0.1779751480404047,
+      "mean_spend": 454.3827102803739,
+      "n": 107,
+      "spend_high": 492.75,
+      "spend_low": 406.6,
+      "upper_outcomes_per_dollar": 0.1908615100690141
+    },
+    {
+      "lower_outcomes_per_dollar": 0.16330042890569751,
+      "mean_outcomes": 93.98181818181818,
+      "mean_outcomes_per_dollar": 0.1739016566657714,
+      "mean_spend": 538.5158181818181,
+      "n": 110,
+      "spend_high": 589.6,
+      "spend_low": 493.1,
+      "upper_outcomes_per_dollar": 0.18484372042454783
+    },
+    {
+      "lower_outcomes_per_dollar": 0.16802206345582563,
+      "mean_outcomes": 113.43518518518519,
+      "mean_outcomes_per_dollar": 0.18024892378628973,
+      "mean_spend": 628.0543518518521,
+      "n": 108,
+      "spend_high": 666.32,
+      "spend_low": 590.05,
+      "upper_outcomes_per_dollar": 0.1921355659730193
+    },
+    {
+      "lower_outcomes_per_dollar": 0.15475679863776756,
+      "mean_outcomes": 117.71296296296296,
+      "mean_outcomes_per_dollar": 0.1650772343120981,
+      "mean_spend": 712.5483333333333,
+      "n": 108,
+      "spend_high": 771.0,
+      "spend_low": 668.01,
+      "upper_outcomes_per_dollar": 0.17471991957664382
+    },
+    {
+      "lower_outcomes_per_dollar": 0.167353613266174,
+      "mean_outcomes": 150.02777777777777,
+      "mean_outcomes_per_dollar": 0.17803043503099383,
+      "mean_spend": 840.6158333333334,
+      "n": 108,
+      "spend_high": 923.49,
+      "spend_low": 775.1,
+      "upper_outcomes_per_dollar": 0.18835481625097383
+    },
+    {
+      "lower_outcomes_per_dollar": 0.1493434208774926,
+      "mean_outcomes": 164.87037037037038,
+      "mean_outcomes_per_dollar": 0.16075466358380044,
+      "mean_spend": 1027.8439814814817,
+      "n": 108,
+      "spend_high": 1142.24,
+      "spend_low": 929.6,
+      "upper_outcomes_per_dollar": 0.17316767354379559
+    },
+    {
+      "lower_outcomes_per_dollar": 0.15051800390968664,
+      "mean_outcomes": 219.6697247706422,
+      "mean_outcomes_per_dollar": 0.1596116982737916,
+      "mean_spend": 1377.9356880733944,
+      "n": 109,
+      "spend_high": 2037.12,
+      "spend_low": 1143.38,
+      "upper_outcomes_per_dollar": 0.1691828657230889
+    }
+  ]
+}

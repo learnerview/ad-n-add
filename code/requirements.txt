@@ -1,11 +1,16 @@
 # Complete environment for this solution.
 #
-# The planning core and CLI use only the Python 3.11+ standard library.
-# The entries below cover the HTTP API and the test/lint toolchain, so a clean
+# The deterministic planning core and CLI use only the Python 3.11+ standard
+# library. The entries below cover the optional HTTP API, the Stage 1 ML
+# foundation, validation tooling, and the test/lint toolchain, so a clean
 # machine can install this one file and run every documented command.
 fastapi>=0.115
 pydantic>=2.7
 uvicorn[standard]>=0.30
+numpy>=2.0
+pandas>=2.2
+scikit-learn>=1.4
+joblib>=1.4
 pytest>=8
 httpx>=0.27
 ruff>=0.6
