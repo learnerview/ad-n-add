@@ -35,7 +35,7 @@ model a bounded decision participant rather than the whole system.
 | Priority/defer provenance | 1-5 outcome, secondary, or limit source IDs retrieved from `inspect_candidate` for the same pair; all cited pairs must have been inspected. |
 | Allocation order | Agent priority first, then descending observed efficiency, then ad ID and scope ID. With model priorities, trace status is `priority_constrained`. |
 | Budget rounding | Allocation amounts rounded to cents; allocation plus residual reconciles within `$0.011`. |
-| Agent response | At most 3 tools, 12,000 response characters, 360 summary characters, 20-180 defer-reason characters, 100 characters per tool argument. |
+| Agent response | At most 3 tools, 12,000 response characters, 600 summary characters, 20-180 defer-reason characters, 100 characters per tool argument. |
 | A/B primary interval | 400 delivery-bootstrap resamples, fixed seed `73`, percentile 95% interval, omitted with fewer than 20 finite draws. Effect is arm B minus arm A. |
 | A/B secondary interval | Normal approximation with `z = NormalDist().inv_cdf(0.975)` for percentage-point risk difference; omitted unless both arms have positive numerators and denominators. |
 | Quality tolerances | Budget and matching allocation amounts: `$0.011`; worked-example metric values: `0.02`. These are comparison tolerances, not business thresholds. |

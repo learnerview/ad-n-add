@@ -191,7 +191,7 @@ before enabling it.
 | Tool calls per decision | 3 |
 | Tool argument string length | 100 characters |
 | Model response size | 12,000 characters |
-| Decision summary size | 360 characters |
+| Decision summary size | 600 characters |
 | Deferral reason length | 20-180 characters |
 | Evidence IDs per priority or deferral | 1-5 |
 | Candidate copy / CTA / media path in creative tool response | 500 / 120 / 300 characters |

@@ -54,8 +54,9 @@ without sending credentials or campaign data to Groq. They do not validate
 live availability, model quality, or latency. The configured
 `openai/gpt-oss-20b` model is documented as text-input-only, so the client skips
 image requests for that model; visual semantics remain limited to local
-measured metadata. The local rate table does not price this model and will
-report live-call cost as unavailable rather than zero. See the [Groq model
+measured metadata. The local rate table includes published Groq rates for this
+model and reports an estimated cost for the live smoke run; re-check provider
+pricing before production. See the [Groq model
 specification](https://console.groq.com/docs/model/openai/gpt-oss-20b).
 
 For a quick offline smoke test:
@@ -68,13 +69,11 @@ Do not use a limited smoke run as the scored full-run report.
 
 ## Release-run facts
 
-The current packaged `output.csv` was produced by submitting all 500 case IDs
-to `POST /v1/plans/batch` through FastAPI `TestClient` with hosted inference
-disabled, then serializing the returned plans with the solution's CSV writer.
-The API batch ran at `2026-12-13T07:20:25Z`; evaluator and usage reports were
-generated at approximately `2026-12-13T07:20:28Z`. The CLI command above is the
-documented offline reproduction path and uses the same planning service. The
-recorded API-run result is:
+The current packaged `output.csv` was produced by the documented offline CLI
+run (`python code/main.py --no-llm --quality`) with hosted inference disabled.
+The same planning service underlies the API batch path. The run completed at
+`2026-12-13T11:44:28Z`; evaluator and usage reports were generated at
+approximately `2026-12-13T11:44:32Z`. The recorded run result is:
 
 | Check | Result | Interpretation |
 | --- | ---: | --- |
@@ -147,11 +146,12 @@ Static style check:
 python -m ruff check code
 ```
 
-The container smoke test is separate. The Docker CLI was present, but the
-Docker Desktop daemon endpoint was unavailable for this release verification,
-so no fresh image build was validated. `docker compose config --quiet` did
-pass, validating the Compose configuration without starting a container.
-Build and test the image in the target CI environment before deployment.
+The container smoke test is separate. The Docker image
+(`orchestrate-planner:prod`, 386 MB) was built locally and container checks
+passed: health returned 200, protected routes returned 401/503 without a valid
+token, and an authenticated plan request returned allocations.
+`docker compose config --quiet` also passed. Target-CI deployment checks still
+apply before deployment.
 
 ## Reporting policy: run facts versus claims
 
