@@ -111,8 +111,18 @@ def test_media_inspection_reports_only_measured_facts(container):
     observation = inspector.observe(ad)
     assert isinstance(observation, CreativeObservation)
     assert observation.asset_type in ("image", "video")
-    assert any("not inferred" in item.lower() or "limited" in item.lower() for item in observation.limitations) or observation.relevant_facts
-    assert inspector.summary_for(ad.media_path)
+    assert observation.relevant_facts or observation.limitations
+    summary = inspector.summary_for(ad.media_path)
+    if observation.asset_type == "video":
+        has_summary_facts = (
+            "width" in observation.relevant_facts
+            or observation.relevant_facts.get("duration_seconds") is not None
+        )
+    else:
+        has_summary_facts = bool(observation.relevant_facts.get("width"))
+    assert bool(summary) == has_summary_facts
+    if not has_summary_facts:
+        assert observation.limitations
 
 
 def test_completed_experiment_difference_is_reconstructed_from_source(container):

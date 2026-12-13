@@ -58,9 +58,13 @@ Do not use a limited smoke run as the scored full-run report.
 
 ## Release-run facts
 
-The current packaged `output.csv` was produced with the full scored command
-above on `2026-12-13T06:53:14Z`; evaluator and usage reports were generated at
-approximately `2026-12-13T06:53:16Z`. The recorded result is:
+The current packaged `output.csv` was produced by submitting all 500 case IDs
+to `POST /v1/plans/batch` through FastAPI `TestClient` with hosted inference
+disabled, then serializing the returned plans with the solution's CSV writer.
+The API batch ran at `2026-12-13T07:11:43Z`; evaluator and usage reports were
+generated at approximately `2026-12-13T07:11:46Z`. The CLI command above is the
+documented offline reproduction path and uses the same planning service. The
+recorded API-run result is:
 
 | Check | Result | Interpretation |
 | --- | ---: | --- |
