@@ -1,6 +1,6 @@
 # Implementation and Release Verification
 
-**Release run:** 2026-12-13T07:11:46Z
+**Release run:** 2026-12-13T07:20:28Z
 **Runtime:** Python CLI and FastAPI recommendation service.
 
 ## Delivered
@@ -45,7 +45,7 @@ documented offline reproduction path.
 
 Results:
 
-- Tests: **75 passed**, one Starlette `httpx` deprecation warning, in 37.36
+- Tests: **78 passed**, one Starlette `httpx` deprecation warning, in 43.01
   seconds.
 - Ruff: **All checks passed**.
 - Readiness: `ready=True`; 500 scored requests, 37 sample requests, 1,239
@@ -63,10 +63,16 @@ Results:
   holdout.
 - The final usage report records **0 hosted calls, 0 tokens, and `$0` provider
   cost** for this full run. Agentic behavior was tested with mock responses.
+- Groq's OpenAI-compatible adapter is tested with a mocked HTTP response for
+  URL, authorization formatting, JSON mode, retries, and usage tracking. No
+  credential or campaign data was sent to Groq. The configured GPT-OSS 20B
+  model is text-only; image requests are skipped for it. Its price is not in
+  the local rate table, so usage accounting reports cost as unavailable rather
+  than zero if a live call is later made.
 
 The final API run completed 500/500 with zero failures at
-`2026-12-13T07:11:43Z`; evaluator and usage reports were generated at
-`2026-12-13T07:11:46Z`. The 500/500 result is compliance against implemented
+`2026-12-13T07:20:25Z`; evaluator and usage reports were generated at
+`2026-12-13T07:20:28Z`. The 500/500 result is compliance against implemented
 checks, not hidden-label accuracy, provider quality, or business lift. The
 sample regression is not a generalization estimate. The current output was
 generated with hosted inference disabled; no Groq request was made for this
@@ -81,6 +87,8 @@ release.
   structural/provenance checks; retain human review.
 - Hosted-model quality, latency, cost, retention, and data-processing terms
   have not been evaluated for production.
+- The Groq adapter tests do not validate live credentials or provider-side
+  behavior; a reviewed, provider-approved pilot is still required.
 - The Docker CLI was present but its Desktop daemon endpoint was unavailable;
   `docker compose config --quiet` passed but a container image build was not
   run. Build and test the image in the target CI environment.

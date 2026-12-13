@@ -48,6 +48,16 @@ into a terminal transcript, logs, source control, or an archive. Confirm
 `trace.agentic_decision.mode` and usage counts; `--no-llm` or successful
 generation alone is not evidence that the agent ran.
 
+The Groq adapter tests use a mocked HTTP transport and a synthetic test key;
+they verify request construction, JSON mode, retries, and token accounting
+without sending credentials or campaign data to Groq. They do not validate
+live availability, model quality, or latency. The configured
+`openai/gpt-oss-20b` model is documented as text-input-only, so the client skips
+image requests for that model; visual semantics remain limited to local
+measured metadata. The local rate table does not price this model and will
+report live-call cost as unavailable rather than zero. See the [Groq model
+specification](https://console.groq.com/docs/model/openai/gpt-oss-20b).
+
 For a quick offline smoke test:
 
 ```powershell
@@ -61,8 +71,8 @@ Do not use a limited smoke run as the scored full-run report.
 The current packaged `output.csv` was produced by submitting all 500 case IDs
 to `POST /v1/plans/batch` through FastAPI `TestClient` with hosted inference
 disabled, then serializing the returned plans with the solution's CSV writer.
-The API batch ran at `2026-12-13T07:11:43Z`; evaluator and usage reports were
-generated at approximately `2026-12-13T07:11:46Z`. The CLI command above is the
+The API batch ran at `2026-12-13T07:20:25Z`; evaluator and usage reports were
+generated at approximately `2026-12-13T07:20:28Z`. The CLI command above is the
 documented offline reproduction path and uses the same planning service. The
 recorded API-run result is:
 

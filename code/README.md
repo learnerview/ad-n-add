@@ -53,6 +53,11 @@ $env:ORCHESTRATE_LLM_MODEL = "openai/gpt-oss-20b"
 python code/main.py --quality
 ```
 
+The configured Groq example model, `openai/gpt-oss-20b`, accepts text input
+only. The client skips Groq image requests for this model and keeps the local
+measured-metadata fallback; choose a vision-capable model if semantic image
+inspection is required. See the [Groq model specification](https://console.groq.com/docs/model/openai/gpt-oss-20b).
+
 Never put a real key in source control, prompts, reports, or archives. Review
 provider retention and data-processing terms before sending campaign data to a
 hosted model. Configure `ORCHESTRATE_LLM_ENABLED=0` or use `--no-llm` to disable

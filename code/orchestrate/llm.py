@@ -61,6 +61,12 @@ class LLMClient:
     def describe_image(self, path: str | os.PathLike, question: str) -> str | None:
         if not self.enabled or not os.path.exists(path):
             return None
+        # Groq documents GPT-OSS 20B as text-only; avoid unsupported image calls.
+        if (
+            self.cfg.provider == "groq"
+            and self.cfg.model.casefold() == "openai/gpt-oss-20b"
+        ):
+            return None
         p = Path(path)
         prompt = (
             "Describe only observable details of this ad creative that matter for the campaign "
