@@ -139,7 +139,7 @@ class PlanningService:
     def evaluate(self, plans: list[Plan]):
         if self.evaluator is None:
             raise RuntimeError("an evaluator is not configured")
-        return self.evaluator.evaluate({plan.case_id: plan for plan in plans})
+        return self.evaluator.evaluate(plans)
 
     @staticmethod
     def _fallback_plan(request: Request, error: Exception) -> Plan:

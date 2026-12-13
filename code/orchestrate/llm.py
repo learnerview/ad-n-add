@@ -34,6 +34,7 @@ class LLMClient:
             return None
         cached = self._cache_get("text", system, user, json_mode)
         if cached is not None:
+            self.tracker.record_cache_hit()
             return cached
         try:
             if self.cfg.provider in ("gemini", "google"):
@@ -43,6 +44,7 @@ class LLMClient:
             else:
                 text = self._openai(system, user, json_mode)
         except Exception:
+            self.tracker.record_failure()
             return None
         if text:
             self._cache_put("text", system, user, json_mode, text)
@@ -59,6 +61,7 @@ class LLMClient:
         )
         cached = self._cache_get("image", str(p), question)
         if cached is not None:
+            self.tracker.record_cache_hit()
             return cached
         try:
             mime = mimetypes.guess_type(p.name)[0] or "image/jpeg"
@@ -70,6 +73,7 @@ class LLMClient:
             else:
                 text = self._openai(prompt, "", False, image=(mime, data))
         except Exception:
+            self.tracker.record_failure()
             return None
         if text:
             self._cache_put("image", str(p), question, None, text)

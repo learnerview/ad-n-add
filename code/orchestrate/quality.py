@@ -162,7 +162,11 @@ def read_gold(path: Path) -> dict[str, dict]:
         return {row["case_id"]: row for row in csv.DictReader(fh)}
 
 
-def compare_to_gold(plans: Mapping[str, Plan], gold_rows: Mapping[str, dict]) -> QualityReport:
+def compare_to_gold(
+    plans: Mapping[str, Plan],
+    gold_rows: Mapping[str, dict],
+    candidate_universe: Mapping[str, Iterable[tuple[str, str]]] | None = None,
+) -> QualityReport:
     """Compare generated plans to worked sample plans using exact contracts."""
     report = QualityReport(gold_cases=len(gold_rows), generated_cases=len(plans))
     for case_id, row in gold_rows.items():
@@ -203,8 +207,14 @@ def compare_to_gold(plans: Mapping[str, Plan], gold_rows: Mapping[str, dict]) ->
         pred_metric_keys = set(pred_metrics)
         _add_set_match(report.decision_keys, gold_metric_keys, pred_metric_keys)
 
-        candidate_universe = gold_metric_keys | gold_keys | pred_keys
-        for key in candidate_universe:
+        classification_universe = set(gold_metric_keys)
+        if candidate_universe is not None:
+            classification_universe.update(candidate_universe.get(case_id, ()))
+        else:
+            classification_universe.update(pred_metric_keys)
+        classification_universe.update(gold_keys)
+        classification_universe.update(pred_keys)
+        for key in classification_universe:
             expected_positive = key in gold_keys
             actual_positive = key in pred_keys
             if expected_positive and actual_positive:

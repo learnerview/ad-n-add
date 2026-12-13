@@ -1,12 +1,14 @@
 """Quality-report tests against the worked sample plans."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
 from orchestrate import quality
 from orchestrate.config import Config
+from orchestrate.domain import Allocation, Plan
 from orchestrate.infrastructure.container import build_container
 from orchestrate.io_utils import read_requests
 
@@ -23,7 +25,17 @@ def sample_quality():
         for plan in container.service.plan_batch(requests, fallback=False).plans
     }
     gold = quality.read_gold(cfg.dataset_dir / "sample_output.csv")
-    report = quality.compare_to_gold(plans, gold)
+    universe = {
+        request.case_id: {
+            (candidate.ad_id, candidate.scope_id)
+            for candidate in container.pipeline.evidence_builder.build(
+                request,
+                container.pipeline.intent_parser.parse(request),
+            ).candidates
+        }
+        for request in requests
+    }
+    report = quality.compare_to_gold(plans, gold, candidate_universe=universe)
     report.full_run = quality.summarize_plans(plans, requests)
     return report
 
@@ -66,3 +78,49 @@ def test_quality_report_is_written(sample_quality, tmp_path):
     assert "micro-F1 over funded" in text
     assert "Funded vs unfunded candidate placement" in text
     assert "Independent evaluator" not in text
+
+
+def test_classification_uses_actual_candidate_universe():
+    metric = {
+        "ad_variant_id": "ad_1",
+        "scope": {"scope_id": "scope_1"},
+        "primary": {"status": "confirmed", "value": 1.0},
+        "secondary": {"status": "confirmed", "value": 1.0, "meets_limit": True},
+    }
+    plan = Plan(
+        case_id="case_x",
+        allocations=[Allocation("ad_1", "scope_1", 10.0)],
+        unallocated_budget_usd=90.0,
+        decision_metrics=[
+            metric,
+            {**metric, "ad_variant_id": "ad_2", "scope": {"scope_id": "scope_2"}},
+        ],
+        creative_recommendations=[],
+        comparisons=[],
+        evidence_refs=[{"source_id": "case_x", "detail": "context"}],
+        rationale="Fund ad_1 in scope_1.",
+    )
+    gold = {
+        "case_x": {
+            "case_id": "case_x",
+            "allocations_json": json.dumps(
+                [{"ad_variant_id": "ad_1", "scope": {"scope_id": "scope_1"}, "allocation_usd": 10}]
+            ),
+            "unallocated_budget_usd": "90",
+            "decision_metrics_json": json.dumps([metric]),
+            "creative_recommendations_json": "[]",
+            "comparisons_json": "[]",
+            "evidence_refs_json": "[]",
+        }
+    }
+    universe = {
+        "case_x": {
+            ("ad_1", "scope_1"),
+            ("ad_2", "scope_2"),
+            ("ad_3", "scope_3"),
+        }
+    }
+    report = quality.compare_to_gold({"case_x": plan}, gold, candidate_universe=universe)
+    assert report.allocation_classification.tn == 2
+    assert report.allocation_classification.tp == 1
+    assert report.allocation_classification.fp == 0

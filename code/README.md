@@ -68,13 +68,20 @@ increase operational and latency cost without improving the decision.
 ## Requirements
 
 - Python 3.11 or newer (validated on 3.14).
-- The planning core uses only the standard library.
+- The planning core and CLI use only the standard library.
 - The HTTP service uses FastAPI, Pydantic, and Uvicorn.
+- Tests use pytest and httpx; linting uses ruff.
+
+For a clean machine, install the complete dependency set and run the solution:
 
 ```powershell
-python -m pip install -r code/requirements-api.txt   # API only
-python -m pip install -r code/requirements-dev.txt   # API + tests
+python -m pip install -r code/requirements.txt
+python code/main.py --no-llm --quality
 ```
+
+`code/requirements-api.txt` is the minimal API-only set, and
+`code/requirements-dev.txt` installs the package in editable mode with the
+test and lint tools.
 
 ## Reproduce the submitted CSV
 

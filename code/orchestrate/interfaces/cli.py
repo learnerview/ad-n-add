@@ -103,9 +103,20 @@ def main(argv: list[str] | None = None) -> int:
         sample_requests = read_requests(cfg.dataset_dir / "sample_marketing_requests.csv")
         sample_result = container.service.plan_batch(sample_requests, fallback=False)
         sample_plans = {plan.case_id: plan for plan in sample_result.plans}
+        universe = {
+            request.case_id: {
+                (candidate.ad_id, candidate.scope_id)
+                for candidate in container.pipeline.evidence_builder.build(
+                    request,
+                    container.pipeline.intent_parser.parse(request),
+                ).candidates
+            }
+            for request in sample_requests
+        }
         quality_report = quality.compare_to_gold(
             sample_plans,
             quality.read_gold(cfg.dataset_dir / "sample_output.csv"),
+            candidate_universe=universe,
         )
         quality_report.full_run = quality.summarize_plans(result.plans, requests)
         quality_report.evaluator_passed = evaluator_passed

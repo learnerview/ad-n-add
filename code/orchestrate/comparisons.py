@@ -44,7 +44,16 @@ class ComparisonBuilder:
     # ------------------------------------------------------------- completed
     def _analysed(self, bundle: EvidenceBundle) -> list[dict]:
         request = bundle.request
-        rows = [r for r in self.store.ab_for(request.case_id) if on_or_before(r.reported_on, request.as_of)]
+        rows = []
+        for row in self.store.ab_for(request.case_id):
+            delivery = self.store.delivery_for(row.delivery_id)
+            if delivery is None:
+                continue
+            if not on_or_before(row.reported_on, request.as_of):
+                continue
+            if not on_or_before(delivery.delivery_date, request.as_of):
+                continue
+            rows.append(row)
         groups: dict[str, list] = {}
         for r in rows:
             groups.setdefault(r.comparison_id, []).append(r)
@@ -77,7 +86,11 @@ class ComparisonBuilder:
     def _arm_result(self, bundle: EvidenceBundle, arm_id: str, delivery_ids: list[str]) -> dict:
         request = bundle.request
         delivery_ids = sorted(
-            delivery_ids,
+            (
+                delivery_id for delivery_id in delivery_ids
+                if (delivery := self.store.delivery_for(delivery_id)) is not None
+                and on_or_before(delivery.delivery_date, request.as_of)
+            ),
             key=lambda d: (
                 self.store.delivery_for(d).delivery_date if self.store.delivery_for(d) else "",
                 d,
@@ -111,16 +124,33 @@ class ComparisonBuilder:
             return None
         if request.outcome_value_usd is not None:
             return request.outcome_value_usd
+        rows = []
+        seen: set[str] = set()
         for did in delivery_ids:
             d = self.store.delivery_for(did)
             if not d:
                 continue
             for row in self.store.limits_for(d.scope_id, d.ad_id):
-                if "not approved" in row.reason.lower():
+                if row.limit_id in seen:
                     continue
-                m = re.search(r"contribution\s+is\s+\$([0-9]+(?:\.[0-9]+)?)", row.reason, re.IGNORECASE)
-                if m:
-                    return float(m.group(1))
+                seen.add(row.limit_id)
+                reason = (row.reason or "").lower()
+                if "not approved" in reason or "next-cycle" in reason:
+                    continue
+                if not on_or_before(row.effective_on, request.as_of):
+                    continue
+                if not on_or_before(row.reported_on, request.as_of):
+                    continue
+                rows.append(row)
+        rows.sort(key=lambda row: (row.effective_on, row.reported_on), reverse=True)
+        for row in rows:
+            m = re.search(
+                r"contribution\s+is\s+\$([0-9]+(?:\.[0-9]+)?)",
+                row.reason,
+                re.IGNORECASE,
+            )
+            if m:
+                return float(m.group(1))
         return None
 
     def _arm_label(self, delivery_ids: list[str], arm_id: str) -> str:

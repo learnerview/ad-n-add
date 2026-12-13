@@ -75,9 +75,13 @@ class EvidenceBuilder:
             efficiency = (outcomes / spend) if outcomes and spend > 0 else 0.0
         elif request.objective == Objective.NET_VALUE:
             if intent.reservation and outcomes and spend > 0 and contribution is not None:
-                projected_outcomes = int(math.floor(request.budget_usd * (outcomes / spend)))
+                feasible_budget = float(request.budget_usd)
+                if cap is not None:
+                    feasible_budget = min(feasible_budget, float(cap))
+                feasible_budget = max(0.0, feasible_budget)
+                projected_outcomes = int(math.floor(feasible_budget * (outcomes / spend)))
                 per_unit = contribution - (request.incentive_cost_usd or 0.0)
-                projected_net = projected_outcomes * per_unit - request.budget_usd
+                projected_net = projected_outcomes * per_unit - feasible_budget
                 efficiency = projected_net
             elif outcomes is not None and contribution is not None and spend > 0:
                 efficiency = (outcomes * contribution - spend) / spend

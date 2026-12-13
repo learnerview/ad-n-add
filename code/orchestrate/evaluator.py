@@ -6,16 +6,25 @@ scored case plus aggregate diagnostics.
 """
 from __future__ import annotations
 
+import math
+import re
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Mapping
 
-from .domain import Plan, Status
+from .domain import MetricValue, Plan, Status, Unit
+from .intent import IntentParser
 from .metrics import MetricEngine
 from .ports import EvidenceCatalog
 from .temporal import on_or_before
 
 EPS = 0.011
+_CONTRIBUTION = re.compile(
+    r"contribution\s+is\s+\$([0-9]+(?:\.[0-9]+)?)",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -35,12 +44,44 @@ class Evaluator:
     def __init__(self, store: EvidenceCatalog):
         self.store = store
         self.metrics = MetricEngine(store)
+        self._intent_parser = IntentParser()
 
-    def evaluate(self, plans_by_case: dict[str, Plan]) -> list[CaseVerdict]:
+    def evaluate(
+        self, plans_by_case: Mapping[str, Plan] | list[Plan]
+    ) -> list[CaseVerdict]:
+        plan_rows = (
+            list(plans_by_case.values())
+            if isinstance(plans_by_case, Mapping)
+            else list(plans_by_case)
+        )
+        by_case: dict[str, list[Plan]] = defaultdict(list)
+        for plan in plan_rows:
+            by_case[str(getattr(plan, "case_id", "") or "")].append(plan)
+
+        request_ids = {request.case_id for request in self.store.requests}
         verdicts: list[CaseVerdict] = []
         for request in self.store.requests:
-            plan = plans_by_case.get(request.case_id)
-            verdicts.append(self._check(request, plan))
+            rows = by_case.get(request.case_id, [])
+            if not rows:
+                v = CaseVerdict(case_id=request.case_id)
+                v.issues.append("missing plan row")
+                v.evidence = v.reasoning = v.decision = "fail"
+            else:
+                v = self._check(request, rows[0])
+                if len(rows) > 1:
+                    v.issues.append("duplicate plan rows")
+                    v.evidence = v.reasoning = v.decision = "fail"
+            verdicts.append(v)
+
+        for case_id in sorted(set(by_case) - request_ids):
+            v = CaseVerdict(
+                case_id=case_id,
+                evidence="fail",
+                reasoning="fail",
+                decision="fail",
+            )
+            v.issues.append("plan row does not match any request")
+            verdicts.append(v)
         return verdicts
 
     # ------------------------------------------------------------------ check
@@ -51,122 +92,499 @@ class Evaluator:
             v.evidence = v.reasoning = v.decision = "fail"
             return v
 
+        if getattr(plan, "case_id", None) != request.case_id:
+            v.issues.append("plan case_id mismatch")
+            v.evidence = v.reasoning = v.decision = "fail"
+
+        fields = (
+            ("allocations", "decision"),
+            ("decision_metrics", "reasoning"),
+            ("creative_recommendations", "reasoning"),
+            ("comparisons", "reasoning"),
+            ("evidence_refs", "evidence"),
+        )
+        structure_ok = True
+        for name, category in fields:
+            if not isinstance(getattr(plan, name, None), list):
+                v.issues.append(f"{name} must be a list")
+                setattr(v, category, "fail")
+                structure_ok = False
+        if not structure_ok:
+            return v
+
+        allocations = plan.allocations
+        decision_metrics = plan.decision_metrics
         scopes = {s.scope_id: s for s in self.store.scopes_for(request.case_id)}
         campaign_ads = {a.ad_id for a in self.store.campaign_ad_list(request.campaign_id)}
-        index = {(c["ad_variant_id"], c["scope"]["scope_id"]): c for c in plan.decision_metrics}
+        candidate_keys = self._candidate_keys(request)
+        index: dict[tuple[str, str], dict] = {}
+        duplicate_keys: set[tuple[str, str]] = set()
+
+        for metric in decision_metrics:
+            if not isinstance(metric, dict):
+                v.issues.append("decision metric is not an object")
+                v.reasoning = "fail"
+                continue
+            key = self._metric_key(metric)
+            if key is None:
+                v.issues.append("decision metric has no ad/scope key")
+                v.reasoning = "fail"
+                continue
+            if key in index:
+                duplicate_keys.add(key)
+                continue
+            index[key] = metric
+            self._check_metric_entry(v, request, key, metric, candidate_keys)
+
+        for key in sorted(duplicate_keys):
+            v.issues.append(f"duplicate decision metric {key[0]}/{key[1]}")
+            v.reasoning = "fail"
 
         total = 0.0
-        for alloc in plan.allocations:
-            key = (alloc.ad_variant_id, alloc.scope_id)
-            scope = scopes.get(alloc.scope_id)
-            if alloc.ad_variant_id not in campaign_ads:
-                v.issues.append(f"{alloc.ad_variant_id} not a campaign ad")
+        allocation_keys: set[tuple[str, str]] = set()
+        scope_totals: dict[str, float] = defaultdict(float)
+        for allocation in allocations:
+            ad_id = str(getattr(allocation, "ad_variant_id", "") or "")
+            scope_id = str(getattr(allocation, "scope_id", "") or "")
+            key = (ad_id, scope_id)
+            if key in allocation_keys:
+                v.issues.append(f"duplicate allocation {ad_id}/{scope_id}")
+                v.decision = "fail"
+            allocation_keys.add(key)
+
+            scope = scopes.get(scope_id)
+            if ad_id not in campaign_ads:
+                v.issues.append(f"{ad_id} not a campaign ad")
                 v.evidence = "fail"
             if scope is None:
-                v.issues.append(f"{alloc.scope_id} not in case")
+                v.issues.append(f"{scope_id} not in case")
                 v.evidence = "fail"
                 continue
             if not scope.is_eligible:
-                v.issues.append(f"{alloc.scope_id} ineligible or exhausted")
-                v.decision = "fail"
-            if alloc.allocation_usd <= 0:
-                v.decision = "fail"
-                v.issues.append("non-positive allocation")
-
-            total += alloc.allocation_usd
-            cap = self._cap(scope.scope_id, alloc.ad_variant_id, scope.max_spend_usd, request.as_of)
-            if cap is not None and alloc.allocation_usd > cap + EPS:
-                v.issues.append(f"{alloc.ad_variant_id}/{alloc.scope_id} exceeds cap {cap:g}")
+                v.issues.append(f"{scope_id} ineligible or exhausted")
                 v.decision = "fail"
 
-            delivery_ids = [
-                d.delivery_id for d in self.store.deliveries_for(alloc.scope_id, alloc.ad_variant_id)
-                if on_or_before(d.delivery_date, request.as_of)
-            ]
+            amount = getattr(allocation, "allocation_usd", None)
+            amount_f = float(amount) if _is_number(amount) else float("nan")
+            if not math.isfinite(amount_f) or amount_f <= 0:
+                v.issues.append("non-positive or non-finite allocation")
+                v.decision = "fail"
+            else:
+                total += amount_f
+                scope_totals[scope_id] += amount_f
+
+            cap = self._cap(scope_id, ad_id, scope.max_spend_usd, request.as_of)
+            if (
+                cap is not None
+                and math.isfinite(amount_f)
+                and amount_f > cap + EPS
+            ):
+                v.issues.append(f"{ad_id}/{scope_id} exceeds cap {cap:g}")
+                v.decision = "fail"
+
+            delivery_ids = self._eligible_delivery_ids(scope_id, ad_id, request.as_of)
             outcomes, status, _ = self.metrics.outcomes(request, delivery_ids)
-            secondary, _, den, _ = self.metrics.secondary(request, delivery_ids)
+            secondary, _, _, _ = self.metrics.secondary(request, delivery_ids)
             if status != Status.CONFIRMED:
-                v.issues.append(f"{alloc.ad_variant_id}/{alloc.scope_id} primary {status.value}")
+                v.issues.append(f"{ad_id}/{scope_id} primary {status.value}")
                 v.reasoning = "fail"
                 v.decision = "fail"
             if secondary.status != Status.CONFIRMED:
-                v.issues.append(f"{alloc.ad_variant_id}/{alloc.scope_id} secondary {secondary.status.value}")
+                v.issues.append(f"{ad_id}/{scope_id} secondary {secondary.status.value}")
                 v.reasoning = "fail"
                 v.decision = "fail"
             elif secondary.meets_limit is not True:
-                v.issues.append(f"{alloc.ad_variant_id}/{alloc.scope_id} breaches secondary limit")
+                v.issues.append(f"{ad_id}/{scope_id} breaches secondary limit")
                 v.decision = "fail"
 
-            reported = index.get(key)
-            if reported is None:
-                v.issues.append(f"{alloc.ad_variant_id}/{alloc.scope_id} missing from decision_metrics")
+            if key not in index:
+                v.issues.append(f"{ad_id}/{scope_id} missing from decision_metrics")
                 v.reasoning = "fail"
-            else:
-                self._check_metric_match(v, reported, request, status, outcomes, secondary)
 
-        if abs((total + plan.unallocated_budget_usd) - request.budget_usd) > EPS:
-            v.issues.append(
-                f"budget mismatch: alloc {total:.2f} + unalloc {plan.unallocated_budget_usd:.2f} != {request.budget_usd:.2f}"
-            )
-            v.decision = "fail"
-        if plan.unallocated_budget_usd < -EPS:
-            v.issues.append("negative unallocated budget")
-            v.decision = "fail"
+        for scope_id, amount in sorted(scope_totals.items()):
+            scope = scopes.get(scope_id)
+            if scope is not None and scope.max_spend_usd is not None:
+                if amount > float(scope.max_spend_usd) + EPS:
+                    v.issues.append(
+                        f"{scope_id} aggregate allocation {amount:.2f} exceeds scope cap "
+                        f"{float(scope.max_spend_usd):.2f}"
+                    )
+                    v.decision = "fail"
 
-        if not isinstance(plan.decision_metrics, list) or not plan.decision_metrics:
+        unallocated = getattr(plan, "unallocated_budget_usd", None)
+        if not _is_number(unallocated) or not math.isfinite(float(unallocated)):
+            v.issues.append("unallocated_budget_usd must be finite")
+            v.decision = "fail"
+        else:
+            unallocated_f = float(unallocated)
+            if unallocated_f < -EPS:
+                v.issues.append("negative unallocated budget")
+                v.decision = "fail"
+            if abs((total + unallocated_f) - float(request.budget_usd)) > EPS:
+                v.issues.append(
+                    f"budget mismatch: alloc {total:.2f} + unalloc {unallocated_f:.2f} "
+                    f"!= {float(request.budget_usd):.2f}"
+                )
+                v.decision = "fail"
+
+        if not decision_metrics:
             v.issues.append("empty decision_metrics")
             v.reasoning = "fail"
-        if not isinstance(plan.evidence_refs, list) or not plan.evidence_refs:
+
+        known_sources = self._known_sources(request, scopes, campaign_ads)
+        ref_ids: set[str] = set()
+        if not plan.evidence_refs:
             v.issues.append("empty evidence_refs")
             v.evidence = "fail"
         else:
             for ref in plan.evidence_refs:
-                if not ref.get("source_id") or not ref.get("detail"):
+                if not isinstance(ref, dict):
                     v.issues.append("malformed evidence ref")
                     v.evidence = "fail"
-                    break
+                    continue
+                source_id = ref.get("source_id")
+                detail = ref.get("detail")
+                if not isinstance(source_id, str) or not source_id.strip():
+                    v.issues.append("malformed evidence ref")
+                    v.evidence = "fail"
+                    continue
+                if not isinstance(detail, str) or not detail.strip():
+                    v.issues.append(f"evidence ref {source_id} has no detail")
+                    v.evidence = "fail"
+                if source_id in ref_ids:
+                    v.issues.append(f"duplicate evidence ref {source_id}")
+                    v.evidence = "fail"
+                ref_ids.add(source_id)
+                if source_id not in known_sources:
+                    v.issues.append(f"evidence ref {source_id} is not an eligible source")
+                    v.evidence = "fail"
+
+        analysed = self._analysed_by_id(request)
         for comp in plan.comparisons:
-            if comp.get("status") not in ("analyzed", "proposed"):
+            if not isinstance(comp, dict):
+                v.issues.append("comparison is not an object")
+                v.reasoning = "fail"
+                continue
+            status = comp.get("status")
+            if status not in ("analyzed", "proposed"):
                 v.issues.append("bad comparison status")
                 v.reasoning = "fail"
-            if comp.get("status") == "analyzed" and not comp.get("comparison_id"):
-                v.issues.append("analyzed comparison missing id")
-                v.evidence = "fail"
-            if comp.get("status") == "proposed" and not comp.get("decision_rule"):
-                v.issues.append("proposed comparison missing decision_rule")
+                continue
+            if not _string_list(comp.get("arms")):
+                v.issues.append("comparison arms must be a string list")
                 v.reasoning = "fail"
+            if not _string_list(comp.get("varied")):
+                v.issues.append("comparison varied must be a string list")
+                v.reasoning = "fail"
+            if not _string_list(comp.get("held_fixed")):
+                v.issues.append("comparison held_fixed must be a string list")
+                v.reasoning = "fail"
+            if set(comp.get("varied") or []) & set(comp.get("held_fixed") or []):
+                v.issues.append("comparison varies and holds the same element")
+                v.reasoning = "fail"
+            if status == "analyzed":
+                comparison_id = comp.get("comparison_id")
+                if not comparison_id:
+                    v.issues.append("analyzed comparison missing id")
+                    v.evidence = "fail"
+                elif comparison_id not in analysed:
+                    v.issues.append(f"comparison {comparison_id} has no eligible arms")
+                    v.evidence = "fail"
+                else:
+                    recorded = sorted({row.arm_id for row in analysed[comparison_id]})
+                    reported = sorted(str(arm) for arm in comp.get("arms") or [])
+                    if recorded != reported:
+                        v.issues.append(f"comparison {comparison_id} arm mismatch")
+                        v.reasoning = "fail"
+            else:
+                if not str(comp.get("decision_rule") or "").strip():
+                    v.issues.append("proposed comparison missing decision_rule")
+                    v.reasoning = "fail"
+                self._check_proposed_cost(v, comp, unallocated)
+
         for rec in plan.creative_recommendations:
-            if not rec.get("element") or not rec.get("proposed_change"):
-                v.issues.append("malformed creative recommendation")
+            if not isinstance(rec, dict):
+                v.issues.append("creative recommendation is not an object")
                 v.reasoning = "fail"
-        if not plan.rationale.strip():
+                continue
+            if not str(rec.get("element") or "").strip():
+                v.issues.append("creative recommendation has no element")
+                v.reasoning = "fail"
+            if not str(rec.get("proposed_change") or "").strip():
+                v.issues.append("creative recommendation has no proposed_change")
+                v.reasoning = "fail"
+            ad_id = rec.get("ad_variant_id")
+            if ad_id is not None and ad_id not in campaign_ads:
+                v.issues.append(f"creative target {ad_id} is not a campaign ad")
+                v.evidence = "fail"
+            source_id = rec.get("source_id")
+            if not isinstance(source_id, str) or not source_id.strip():
+                v.issues.append("creative recommendation has no source_id")
+                v.evidence = "fail"
+            elif source_id not in known_sources:
+                v.issues.append(f"creative source {source_id} is not an eligible source")
+                v.evidence = "fail"
+            elif source_id not in ref_ids:
+                v.issues.append(f"creative source {source_id} is not cited")
+                v.evidence = "fail"
+
+        rationale = getattr(plan, "rationale", "")
+        if not isinstance(rationale, str) or not rationale.strip():
             v.issues.append("empty rationale")
             v.reasoning = "fail"
+        else:
+            for allocation in allocations:
+                ad_id = str(getattr(allocation, "ad_variant_id", "") or "")
+                scope_id = str(getattr(allocation, "scope_id", "") or "")
+                if ad_id and ad_id not in rationale:
+                    v.issues.append(f"rationale does not name {ad_id}")
+                    v.reasoning = "fail"
+                scope = scopes.get(scope_id)
+                if scope is not None and scope.region and scope.region not in rationale:
+                    v.issues.append(f"rationale does not name {scope.region}")
+                    v.reasoning = "fail"
         return v
 
-    def _check_metric_match(self, v, reported, request, status, outcomes, secondary) -> None:
-        primary = reported.get("primary") or {}
-        if primary.get("status") != status.value:
-            v.issues.append("primary status mismatch")
+    def _check_metric_entry(
+        self,
+        v: CaseVerdict,
+        request,
+        key: tuple[str, str],
+        reported: dict,
+        candidate_keys: set[tuple[str, str]],
+    ) -> None:
+        ad_id, scope_id = key
+        if key not in candidate_keys:
+            v.issues.append(f"{ad_id}/{scope_id} decision metric is not an eligible candidate")
+            v.evidence = "fail"
             v.reasoning = "fail"
-        if status == Status.CONFIRMED and primary.get("value") is not None:
-            if request.objective.value == "cost_per_outcome" and outcomes:
-                expected = round(reported.get("spend_usd", 0) / outcomes, 2)
-                if abs(float(primary["value"]) - expected) > 0.02:
-                    v.issues.append("primary value mismatch")
-                    v.reasoning = "fail"
-            elif request.objective.value == "max_confirmed_outcomes" and outcomes is not None:
-                if abs(float(primary["value"]) - outcomes) > 1e-6:
-                    v.issues.append("primary count mismatch")
-                    v.reasoning = "fail"
-        sec = reported.get("secondary") or {}
-        if secondary.status == Status.CONFIRMED and sec.get("value") is not None:
-            if abs(float(sec["value"]) - float(secondary.value)) > 0.02:
-                v.issues.append("secondary value mismatch")
+            return
+
+        delivery_ids = self._eligible_delivery_ids(scope_id, ad_id, request.as_of)
+        spend = sum(
+            float(delivery.spend_usd or 0.0)
+            for delivery in (self.store.delivery_for(did) for did in delivery_ids)
+            if delivery is not None
+        )
+        outcomes, status, _ = self.metrics.outcomes(request, delivery_ids)
+        secondary, _, _, _ = self.metrics.secondary(request, delivery_ids)
+        contribution = self._contribution(request, scope_id, ad_id)
+        expected_primary = self._expected_primary(
+            request, spend, outcomes, status, contribution
+        )
+
+        if not _close(reported.get("spend_usd"), round(spend, 2), 0.02):
+            v.issues.append(f"{ad_id}/{scope_id} spend does not match eligible deliveries")
+            v.reasoning = "fail"
+        if not _same_count(reported.get("qualifying_outcomes"), outcomes):
+            v.issues.append(f"{ad_id}/{scope_id} qualifying outcomes mismatch")
+            v.reasoning = "fail"
+
+        primary = reported.get("primary")
+        if not isinstance(primary, dict):
+            v.issues.append(f"{ad_id}/{scope_id} missing primary metric")
+            v.reasoning = "fail"
+        else:
+            if primary.get("name") != expected_primary.name:
+                v.issues.append(f"{ad_id}/{scope_id} primary name mismatch")
                 v.reasoning = "fail"
-            if sec.get("meets_limit") != secondary.meets_limit:
-                v.issues.append("secondary limit flag mismatch")
+            if primary.get("unit") != expected_primary.unit.value:
+                v.issues.append(f"{ad_id}/{scope_id} primary unit mismatch")
                 v.reasoning = "fail"
+            if primary.get("status") != expected_primary.status.value:
+                v.issues.append(f"{ad_id}/{scope_id} primary status mismatch")
+                v.reasoning = "fail"
+            if not _same_value(primary.get("value"), expected_primary.value):
+                v.issues.append(f"{ad_id}/{scope_id} primary value mismatch")
+                v.reasoning = "fail"
+
+        sec = reported.get("secondary")
+        if not isinstance(sec, dict):
+            v.issues.append(f"{ad_id}/{scope_id} missing secondary metric")
+            v.reasoning = "fail"
+            return
+        if sec.get("name") != request.secondary_metric:
+            v.issues.append(f"{ad_id}/{scope_id} secondary name mismatch")
+            v.reasoning = "fail"
+        if sec.get("unit") != Unit.PERCENT.value:
+            v.issues.append(f"{ad_id}/{scope_id} secondary unit mismatch")
+            v.reasoning = "fail"
+        if sec.get("status") != secondary.status.value:
+            v.issues.append(f"{ad_id}/{scope_id} secondary status mismatch")
+            v.reasoning = "fail"
+        if sec.get("operator") != request.secondary_operator:
+            v.issues.append(f"{ad_id}/{scope_id} secondary operator mismatch")
+            v.reasoning = "fail"
+        if not _close(sec.get("limit"), request.secondary_limit_pct, 0.001):
+            v.issues.append(f"{ad_id}/{scope_id} secondary limit mismatch")
+            v.reasoning = "fail"
+        if not _same_value(sec.get("value"), secondary.value):
+            v.issues.append(f"{ad_id}/{scope_id} secondary value mismatch")
+            v.reasoning = "fail"
+        if sec.get("meets_limit") != secondary.meets_limit:
+            v.issues.append(f"{ad_id}/{scope_id} secondary limit flag mismatch")
+            v.reasoning = "fail"
+
+    def _check_proposed_cost(self, v: CaseVerdict, comp: dict, unallocated) -> None:
+        estimated = comp.get("estimated_cost_usd")
+        available = comp.get("available_for_test_usd")
+        fits = comp.get("fits_budget")
+        if estimated is not None:
+            if not _is_number(estimated) or not math.isfinite(float(estimated)):
+                v.issues.append("proposed test cost must be finite")
+                v.reasoning = "fail"
+        if available is not None:
+            if not _is_number(available) or not math.isfinite(float(available)):
+                v.issues.append("proposed test budget must be finite")
+                v.reasoning = "fail"
+            elif _is_number(unallocated) and abs(float(available) - float(unallocated)) > EPS:
+                v.issues.append("proposed test budget does not match unallocated budget")
+                v.reasoning = "fail"
+        if fits is not None:
+            if not isinstance(fits, bool):
+                v.issues.append("fits_budget must be boolean")
+                v.reasoning = "fail"
+            elif _is_number(estimated) and _is_number(available):
+                expected = float(estimated) <= float(available) + 1e-9
+                if fits != expected:
+                    v.issues.append("fits_budget does not match test cost")
+                    v.reasoning = "fail"
+
+    # --------------------------------------------------------------- evidence
+    def _candidate_keys(self, request) -> set[tuple[str, str]]:
+        keys: set[tuple[str, str]] = set()
+        campaigns = self.store.campaign_ad_list(request.campaign_id)
+        for scope in self.store.scopes_for(request.case_id):
+            if not scope.advertisable:
+                continue
+            for ad in campaigns:
+                if self._eligible_delivery_ids(scope.scope_id, ad.ad_id, request.as_of):
+                    keys.add((ad.ad_id, scope.scope_id))
+        return keys
+
+    def _eligible_delivery_ids(self, scope_id: str, ad_id: str, as_of: str) -> list[str]:
+        return [
+            delivery.delivery_id
+            for delivery in self.store.deliveries_for(scope_id, ad_id)
+            if on_or_before(delivery.delivery_date, as_of)
+        ]
+
+    def _known_sources(self, request, scopes: dict, campaign_ads: set[str]) -> set[str]:
+        known = {request.case_id}
+        known.update(scopes)
+        known.update(campaign_ads)
+        known.update(ad.ad_id for ad in self.store.peer_ad_list(request.campaign_id))
+
+        for scope_id in scopes:
+            for ad_id in campaign_ads:
+                for row in self.store.limits_for(scope_id, ad_id):
+                    if not on_or_before(row.effective_on, request.as_of):
+                        continue
+                    if not on_or_before(row.reported_on, request.as_of):
+                        continue
+                    reason = (row.reason or "").lower()
+                    if "not approved" in reason or "next-cycle" in reason:
+                        continue
+                    known.add(row.limit_id)
+                for delivery in self.store.deliveries_for(scope_id, ad_id):
+                    if not on_or_before(delivery.delivery_date, request.as_of):
+                        continue
+                    known.add(delivery.delivery_id)
+                    for outcome in self.store.outcomes_for(delivery.delivery_id):
+                        if on_or_before(outcome.reported_on, request.as_of):
+                            known.add(outcome.report_id)
+                    for secondary in self.store.secondary_for(delivery.delivery_id):
+                        if on_or_before(secondary.reported_on, request.as_of):
+                            known.add(secondary.report_id)
+                    for segment in self.store.segments_for(delivery.delivery_id):
+                        if on_or_before(segment.reported_on, request.as_of):
+                            known.add(segment.segment_report_id)
+
+        for row in self.store.ab_for(request.case_id):
+            delivery = self.store.delivery_for(row.delivery_id)
+            if delivery is None:
+                continue
+            if not on_or_before(delivery.delivery_date, request.as_of):
+                continue
+            if not on_or_before(row.reported_on, request.as_of):
+                continue
+            known.add(row.comparison_id)
+        return known
+
+    def _analysed_by_id(self, request) -> dict[str, list]:
+        out: dict[str, list] = defaultdict(list)
+        for row in self.store.ab_for(request.case_id):
+            delivery = self.store.delivery_for(row.delivery_id)
+            if delivery is None:
+                continue
+            if not on_or_before(delivery.delivery_date, request.as_of):
+                continue
+            if not on_or_before(row.reported_on, request.as_of):
+                continue
+            out[row.comparison_id].append(row)
+        return out
+
+    # --------------------------------------------------------------- expected
+    def _expected_primary(
+        self,
+        request,
+        spend: float,
+        outcomes,
+        status: Status,
+        contribution,
+    ) -> MetricValue:
+        name = request.objective.value
+        value = None
+        unit = Unit.USD
+        result_status = status
+        if status == Status.CONFIRMED and outcomes is not None:
+            if name == "cost_per_outcome":
+                value = (spend / outcomes) if outcomes > 0 else None
+                if value is None:
+                    result_status = Status.UNAVAILABLE
+            elif name == "max_confirmed_outcomes":
+                value = float(outcomes)
+                unit = Unit.COUNT
+            elif name == "net_value":
+                value = (outcomes * contribution - spend) if contribution is not None else None
+                if value is None:
+                    result_status = Status.UNAVAILABLE
+        return MetricValue(name=name, value=value, unit=unit, status=result_status)
+
+    def _contribution(self, request, scope_id: str, ad_id: str):
+        if request.objective.value != "net_value":
+            return None
+        intent = self._intent_parser.parse(request)
+        explicit = intent.explicit_contributions.get(ad_id)
+        if explicit is not None:
+            return float(explicit)
+        if request.outcome_value_usd is not None:
+            return float(request.outcome_value_usd)
+        rows = [
+            row for row in self.store.limits_for(scope_id, ad_id)
+            if on_or_before(row.effective_on, request.as_of)
+            and on_or_before(row.reported_on, request.as_of)
+            and "not approved" not in (row.reason or "").lower()
+            and "next-cycle" not in (row.reason or "").lower()
+        ]
+        rows.sort(key=lambda row: (row.effective_on, row.reported_on), reverse=True)
+        if rows:
+            match = _CONTRIBUTION.search(rows[0].reason or "")
+            if match:
+                return float(match.group(1))
+        return None
+
+    def _metric_key(self, metric: dict) -> tuple[str, str] | None:
+        scope = metric.get("scope")
+        if not isinstance(scope, dict):
+            return None
+        ad_id = metric.get("ad_variant_id")
+        scope_id = scope.get("scope_id")
+        if not isinstance(ad_id, str) or not ad_id:
+            return None
+        if not isinstance(scope_id, str) or not scope_id:
+            return None
+        return ad_id, scope_id
 
     def _cap(self, scope_id, ad_id, scope_cap, as_of):
         rows = [
@@ -202,11 +620,14 @@ class Evaluator:
             "cutoff. It does not trust the agent's numbers. For every plan it verifies:",
             "",
             "- **Evidence**: allocations reference a campaign ad and a case-eligible scope;",
-            "  evidence references are present and well-formed.",
-            "- **Reasoning**: reported primary/secondary status and values agree with an",
-            "  independent recomputation; analyzed comparisons name their arms and an id.",
-            "- **Decision**: spend caps, the request budget (allocations + unallocated ==",
-            "  budget), and the client's secondary limit are respected.",
+            "  decision metrics are real eligible candidates; evidence references name",
+            "  eligible source records and are cited by the claims that use them.",
+            "- **Reasoning**: reported spend, primary, and secondary values agree with an",
+            "  independent recomputation; duplicate metrics and malformed comparisons fail.",
+            "- **Decision**: spend caps, aggregate scope caps, the request budget",
+            "  (allocations + unallocated == budget), and the client's secondary limit are",
+            "  respected.",
+            "- **Batch shape**: missing, duplicate, and extra plan rows fail.",
             "",
             "## Summary",
             "",
@@ -249,3 +670,35 @@ def _pct(part: int, total: int) -> str:
 
 def _md(text: str) -> str:
     return (text or "").replace("|", "\\|")
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _close(expected, actual, tolerance: float = 0.02) -> bool:
+    if expected is None and actual is None:
+        return True
+    if not _is_number(expected) or not _is_number(actual):
+        return False
+    return abs(float(expected) - float(actual)) <= tolerance
+
+
+def _same_value(expected, actual) -> bool:
+    if expected is None and actual is None:
+        return True
+    if not _is_number(expected) or not _is_number(actual):
+        return False
+    return abs(float(expected) - float(actual)) <= 0.02
+
+
+def _same_count(expected, actual) -> bool:
+    if expected is None and actual is None:
+        return True
+    if not _is_number(expected) or not _is_number(actual):
+        return False
+    return int(expected) == int(actual) and abs(float(expected) - float(actual)) <= 1e-6
+
+
+def _string_list(value) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)

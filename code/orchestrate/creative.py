@@ -76,6 +76,7 @@ class CreativeBuilder:
     ) -> tuple[Optional[object], Optional[str]]:
         campaign_ads = {a.ad_id: a for a in bundle.campaign_ads}
         scope_ids = {s.scope_id for s in bundle.eligible_scopes}
+        as_of = bundle.request.as_of
         ranked: list[tuple[str, Optional[str]]] = [
             (a.ad_variant_id, a.scope_id) for a in sorted(allocations, key=lambda a: -a.allocation_usd)
         ]
@@ -84,22 +85,22 @@ class CreativeBuilder:
         ranked += [(ad_id, None) for ad_id in intent.mentioned_ad_ids]
         for ad_id, scope_id in ranked:
             ad = campaign_ads.get(ad_id)
-            if ad is not None and self._matches(ad, surface, scope_ids):
+            if ad is not None and self._matches(ad, surface, scope_ids, as_of):
                 return ad, scope_id
         for ad in bundle.campaign_ads:
-            if self._matches(ad, surface, scope_ids):
+            if self._matches(ad, surface, scope_ids, as_of):
                 scope = next((c.scope_id for c in bundle.candidates if c.ad_id == ad.ad_id), None)
                 return ad, scope
-        if bundle.campaign_ads:
-            ad = bundle.campaign_ads[0]
-            scope = next((c.scope_id for c in bundle.candidates if c.ad_id == ad.ad_id), None)
-            return ad, scope
+        for ad in bundle.campaign_ads:
+            if self._matches(ad, None, scope_ids, as_of):
+                scope = next((c.scope_id for c in bundle.candidates if c.ad_id == ad.ad_id), None)
+                return ad, scope
         return None, None
 
-    def _matches(self, ad, surface: Optional[str], scope_ids: set[str]) -> bool:
+    def _matches(self, ad, surface: Optional[str], scope_ids: set[str], as_of: str) -> bool:
         deliveries = [
             d for d in self.store.deliveries_for_ad(ad.ad_id)
-            if not scope_ids or d.scope_id in scope_ids
+            if d.scope_id in scope_ids and on_or_before(d.delivery_date, as_of)
         ]
         if not deliveries:
             return False
@@ -111,7 +112,11 @@ class CreativeBuilder:
         if surface == "video":
             if media.endswith(".mp4"):
                 return True
-            return any(self.store.segments_for(d.delivery_id) for d in deliveries)
+            return any(
+                on_or_before(segment.reported_on, as_of)
+                for delivery in deliveries
+                for segment in self.store.segments_for(delivery.delivery_id)
+            )
         return True
 
     # ------------------------------------------------------------------ model
@@ -189,10 +194,16 @@ class CreativeBuilder:
         request = bundle.request
         delivery_ids: list[str] = []
         if scope_id:
-            delivery_ids = [d.delivery_id for d in self.store.deliveries_for(scope_id, ad_id)]
+            delivery_ids = [
+                d.delivery_id for d in self.store.deliveries_for(scope_id, ad_id)
+                if on_or_before(d.delivery_date, request.as_of)
+            ]
         if not delivery_ids:
             for scope in bundle.eligible_scopes:
-                delivery_ids.extend(d.delivery_id for d in self.store.deliveries_for(scope.scope_id, ad_id))
+                delivery_ids.extend(
+                    d.delivery_id for d in self.store.deliveries_for(scope.scope_id, ad_id)
+                    if on_or_before(d.delivery_date, request.as_of)
+                )
         segments = []
         for did in delivery_ids:
             segments.extend(s for s in self.store.segments_for(did) if on_or_before(s.reported_on, request.as_of))
