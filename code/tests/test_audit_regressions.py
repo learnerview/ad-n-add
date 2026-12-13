@@ -10,7 +10,14 @@ from orchestrate.allocator import DefaultAllocationPolicy
 from orchestrate.comparisons import ComparisonBuilder
 from orchestrate.config import Config
 from orchestrate.creative import CreativeBuilder
-from orchestrate.domain import ABTestRow, AdLimitRow, Delivery, VideoSegmentRow
+from orchestrate.domain import (
+    ABTestRow,
+    AdLimitRow,
+    Delivery,
+    OutcomeRow,
+    SecondaryRow,
+    VideoSegmentRow,
+)
 from orchestrate.evidence import EvidenceBuilder
 from orchestrate.infrastructure.container import build_container
 from orchestrate.intent import IntentParser
@@ -271,3 +278,109 @@ def test_unknown_model_price_is_not_reported_as_free(tmp_path):
     text = path.read_text(encoding="utf-8")
     assert "unavailable" in text
     assert "must not be read as\nfree inference" in text
+
+class RawMetricStore:
+    def __init__(self, outcomes, secondary):
+        self._outcomes = outcomes
+        self._secondary = secondary
+
+    def outcomes_for(self, delivery_id):
+        return self._outcomes.get(delivery_id, [])
+
+    def secondary_for(self, delivery_id):
+        return self._secondary.get(delivery_id, [])
+
+
+def _outcome(report_id, delivery_id, count, reported_on, *, stage="outcome", settles_on=None):
+    return OutcomeRow(
+        report_id=report_id,
+        delivery_id=delivery_id,
+        event="purchase",
+        stage=stage,
+        count=count,
+        reported_on=reported_on,
+        settles_on=settles_on,
+        measurement_definition="test",
+    )
+
+
+def _secondary(report_id, delivery_id, numerator, denominator, reported_on, *, settles_on=None):
+    return SecondaryRow(
+        report_id=report_id,
+        delivery_id=delivery_id,
+        metric="uninstall_rate",
+        numerator=numerator,
+        denominator=denominator,
+        window_days=7,
+        reported_on=reported_on,
+        settles_on=settles_on,
+    )
+
+
+def test_metric_engine_uses_latest_visible_restatement_and_prefers_outcome_stage(store):
+    request = dataclasses.replace(
+        store.requests_by_case["case_01"],
+        as_of="2026-06-10",
+        success_event="purchase",
+        secondary_metric="uninstall_rate",
+    )
+    rows = {
+        "d1": [
+            _outcome("o1", "d1", 3, "2026-06-01", stage="outcome"),
+            _outcome("o2", "d1", 7, "2026-06-05", stage="funnel"),
+            _outcome("o3", "d1", 99, "2026-06-20", stage="outcome"),
+        ]
+    }
+    engine = MetricEngine(RawMetricStore(rows, {}))
+    outcomes, status, ids = engine.outcomes(request, ["d1"])
+    assert outcomes == 3
+    assert status.value == "confirmed"
+    assert ids == ["o1"]
+
+
+def test_metric_engine_excludes_future_settlement_and_reports_partial_window(store):
+    request = dataclasses.replace(
+        store.requests_by_case["case_01"],
+        as_of="2026-06-10",
+        success_event="purchase",
+        secondary_metric="uninstall_rate",
+    )
+    rows = {
+        "d1": [_outcome("o1", "d1", 5, "2026-06-01")],
+        "d2": [_outcome("o2", "d2", 2, "2026-06-01", settles_on="2026-06-15")],
+    }
+    engine = MetricEngine(RawMetricStore(rows, {}))
+    outcomes, status, _ = engine.outcomes(request, ["d2"])
+    assert outcomes is None
+    assert status.value == "pending"
+    outcomes, status, _ = engine.outcomes(request, ["d1", "d2"])
+    assert outcomes is None
+    assert status.value == "partial_window"
+
+
+def test_metric_engine_uses_latest_visible_secondary_and_partial_window(store):
+    request = dataclasses.replace(
+        store.requests_by_case["case_01"],
+        as_of="2026-06-10",
+        success_event="purchase",
+        secondary_metric="uninstall_rate",
+        secondary_operator="<=",
+        secondary_limit_pct=10.0,
+    )
+    rows = {
+        "d1": [
+            _secondary("s1", "d1", 9, 50, "2026-06-01"),
+            _secondary("s2", "d1", 5, 50, "2026-06-05"),
+            _secondary("s3", "d1", 1, 50, "2026-06-20"),
+        ],
+        "d2": [_secondary("s4", "d2", 2, 50, "2026-06-01", settles_on="2026-06-15")],
+    }
+    engine = MetricEngine(RawMetricStore({}, rows))
+    metric, num, den, ids = engine.secondary(request, ["d1"])
+    assert metric.status.value == "confirmed"
+    assert metric.value == 10.0
+    assert (num, den) == (5, 50)
+    assert ids == ["s2"]
+    metric, _, _, _ = engine.secondary(request, ["d1", "d2"])
+    assert metric.status.value == "partial_window"
+    assert metric.value is None

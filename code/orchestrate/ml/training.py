@@ -1,4 +1,4 @@
-"""Train and validate the Stage 1 delivery outcome model.
+﻿"""Train and validate the Stage 1 delivery outcome model.
 
 Run from the repository root:
 
@@ -29,10 +29,15 @@ import sklearn
 from .dataset import build_training_frame
 from .features import (
     CATEGORICAL_FEATURES,
+    CAUSAL_IDENTIFIED,
     FEATURES,
     NUMERIC_FEATURES,
+    POST_DELIVERY_FEATURES,
+    PREDICTION_CONTEXT,
+    PRE_DECISION_FEATURES,
     TARGET_OUTCOME,
     TARGET_SECONDARY_PASS,
+    TARGET_SEMANTICS,
     model_frame,
 )
 from .models import (
@@ -54,7 +59,7 @@ from .validation import (
     temporal_holdout,
 )
 
-MODEL_VERSION = "stage1-delivery-outcome-1.0.0"
+MODEL_VERSION = "stage1-delivery-outcome-1.1.0"
 DEFAULT_ARTIFACTS = Path("code/orchestrate/ml/artifacts")
 DEFAULT_REPORT = Path("code/evaluation/ml_validation.md")
 
@@ -209,10 +214,20 @@ def _secondary_metrics(frame: pd.DataFrame) -> dict[str, Any]:
         probability = model.predict_proba(model_frame(test))[:, 1]
     except ValueError as exc:
         return {"skipped": True, "reason": str(exc)}
-    result = classification_metrics(
-        test[TARGET_SECONDARY_PASS].to_numpy(dtype=float), probability
+    y_test = test[TARGET_SECONDARY_PASS].to_numpy(dtype=float)
+    majority_probability = np.full_like(
+        y_test, 1.0 if float(np.mean(train[TARGET_SECONDARY_PASS])) >= 0.5 else 0.0
     )
-    result.update(calibration_error(test[TARGET_SECONDARY_PASS].to_numpy(dtype=float), probability))
+    prior_probability = np.full_like(
+        y_test, float(np.mean(train[TARGET_SECONDARY_PASS]))
+    )
+    majority = classification_metrics(y_test, majority_probability)
+    majority.update(calibration_error(y_test, majority_probability))
+    prior = classification_metrics(y_test, prior_probability)
+    prior.update(calibration_error(y_test, prior_probability))
+
+    result = classification_metrics(y_test, probability)
+    result.update(calibration_error(y_test, probability))
     result.update(
         {
             "train_rows": int(len(train)),
@@ -220,6 +235,16 @@ def _secondary_metrics(frame: pd.DataFrame) -> dict[str, Any]:
             "test_campaigns": sorted(
                 test["campaign_id"].astype(str).unique().tolist()
             ),
+            "baselines": {
+                "majority_class": majority,
+                "constant_prior": prior,
+            },
+            "beats_majority_brier": bool(result["brier"] < majority["brier"]),
+            "beats_prior_brier": bool(result["brier"] < prior["brier"]),
+            "beats_majority_accuracy": bool(
+                result["accuracy"] > majority["accuracy"] + 1e-12
+            ),
+            "decision_use": "disabled_until_baselines_clearly_beaten",
         }
     )
     return result
@@ -335,11 +360,14 @@ def write_report(
         "",
         "## Scope and leakage controls",
         "",
-        "The unit is a campaign delivery. Each label is the latest non-null "
-        "outcome report visible on or before that request's `as_of`; no future "
-        "report or settlement is used. Peer ads, uncased scopes, and campaign "
-        "ads outside their request case are excluded. Training uses eligible "
-        "deliveries with a non-null outcome and positive spend.",
+        "The unit is a campaign delivery. Labels are produced by the production "
+        "`MetricEngine`, so event matching, settlement, pending/partial-window "
+        "handling, and latest-visible-report selection match the planner. Only "
+        "confirmed snapshots become labels; pending or unsettled reports remain "
+        "unlabelled. A/B, video, and ad-limit features are filtered to each "
+        "request's `as_of` before aggregation. Peer ads, uncased scopes, and "
+        "campaign ads outside their request case are excluded. Training uses "
+        "eligible deliveries with a non-null outcome and positive spend.",
         "",
         "Campaign holdout keeps every test campaign out of training. A second "
         "temporal holdout trains before 2026-06-01 and tests later. The "
@@ -405,20 +433,31 @@ def write_report(
             f"accuracy: {_fmt(secondary.get('accuracy', float('nan')))}; "
             f"base rate: {_fmt(secondary.get('base_rate', float('nan')))}.",
             "",
+            f"Majority-class baseline Brier: "
+            f"{_fmt((secondary.get('baselines') or {}).get('majority_class', {}).get('brier', float('nan')))}; "
+            f"constant-prior baseline Brier: "
+            f"{_fmt((secondary.get('baselines') or {}).get('constant_prior', {}).get('brier', float('nan')))}. "
+            f"Beats majority Brier: `{secondary.get('beats_majority_brier')}`; "
+            f"beats prior Brier: `{secondary.get('beats_prior_brier')}`. "
+            "The classifier remains disabled for financial decisions regardless "
+            "of these diagnostics.",
+            "",
             "## Observed spend response",
             "",
             f"Response-curve points: {curve.get('points', 0)}. "
             "`causal_identified` is `false`: the supplied data has no "
             "within-cell spend variation, so these are observed cross-sectional "
-            "associations, not marginal or causal response estimates.",
+            "associations, not marginal or causal response estimates. This is "
+            "not causal evidence.",
             "",
             "## Caveats",
             "",
             "- 30 synthetic campaigns and roughly one thousand eligible labelled "
             "deliveries cannot establish production generalization.",
             "- The point model uses observed delivery spend and engagement as "
-            "features. It is not causal and must not be interpreted as a "
-            "structural spend-response model.",
+            "features. It is historical performance estimation, not a future "
+            "pre-delivery prediction, and it must not be interpreted as a "
+            "structural spend-response or incremental-lift model.",
             "- A/B evidence is sparse relative to the 500 scored requests; the "
             "model cannot manufacture causal evidence where none exists.",
             "- The model is not connected to allocation in Stage 1. The "
@@ -506,7 +545,14 @@ def train_and_evaluate(
         "selected_model": selected_model,
         "target": TARGET_OUTCOME,
         "secondary_target": TARGET_SECONDARY_PASS,
+        "target_semantics": TARGET_SEMANTICS,
+        "prediction_context": PREDICTION_CONTEXT,
+        "causal_identified": CAUSAL_IDENTIFIED,
+        "decision_use": "historical_performance_only_not_future_incremental_allocation",
+        "secondary_decision_use": "disabled_until_majority_and_prior_baselines_are_beaten",
         "feature_columns": list(FEATURES),
+        "pre_decision_features": list(PRE_DECISION_FEATURES),
+        "post_delivery_features": list(POST_DELIVERY_FEATURES),
         "categorical_features": list(CATEGORICAL_FEATURES),
         "numeric_features": list(NUMERIC_FEATURES),
         "trained_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -529,10 +575,11 @@ def train_and_evaluate(
         "interval_method": "split_conformal_absolute_residual",
         "interval_width": float(interval_model.width),
         "limitations": [
-            "predictive association, not causal lift",
+            "historical performance association, not future incremental lift",
+            "uses realised delivery spend and engagement; not available before delivery",
             "no within-cell spend variation",
             "30 synthetic campaigns",
-            "not wired into allocation",
+            "not wired into allocation or financial decisions",
         ],
     }
 
@@ -588,3 +635,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

@@ -14,10 +14,13 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
-from typing import Iterable
 
 import numpy as np
 import pandas as pd
+
+from ..config import Config, LLMConfig
+from ..metrics import MetricEngine
+from ..repositories import DataStore
 
 REQUEST_FILENAME = "marketing_requests.csv"
 SAMPLE_REQUEST_FILENAME = "sample_marketing_requests.csv"
@@ -69,27 +72,6 @@ def _read_requests(dataset_dir: Path, include_samples: bool) -> pd.DataFrame:
     return requests
 
 
-def _latest_before(
-    frame: pd.DataFrame,
-    *,
-    date_column: str,
-    cutoff_column: str,
-    sort_columns: Iterable[str],
-    subset: Iterable[str],
-    non_null_column: str | None = None,
-) -> pd.DataFrame:
-    """Return one row per subset key, using reports visible by the cutoff."""
-    work = frame.copy()
-    work = work[work[date_column] <= work[cutoff_column]]
-    if work.empty:
-        return work
-    if non_null_column is not None:
-        work = work[work[non_null_column].notna()]
-    sort_list = list(sort_columns)
-    work = work.sort_values(sort_list, kind="mergesort")
-    return work.drop_duplicates(subset=list(subset), keep="last")
-
-
 def _media_kind(paths: str | float | None) -> str:
     if not isinstance(paths, str) or not paths.strip():
         return "none"
@@ -113,154 +95,92 @@ def _media_kind(paths: str | float | None) -> str:
     return "other"
 
 
-def _secondary_meets_limit(
-    rate_pct: pd.Series, operator: pd.Series, limit_pct: pd.Series
-) -> pd.Series:
-    passes = pd.Series(np.nan, index=rate_pct.index, dtype="float64")
-    valid = rate_pct.notna() & limit_pct.notna()
-    op = operator.astype("string").str.strip()
-    passes.loc[valid & op.eq("<=")] = (
-        rate_pct.loc[valid & op.eq("<=")]
-        <= limit_pct.loc[valid & op.eq("<=")]
-    ).astype(float)
-    passes.loc[valid & op.eq("<")] = (
-        rate_pct.loc[valid & op.eq("<")] < limit_pct.loc[valid & op.eq("<")]
-    ).astype(float)
-    passes.loc[valid & op.eq(">=")] = (
-        rate_pct.loc[valid & op.eq(">=")]
-        >= limit_pct.loc[valid & op.eq(">=")]
-    ).astype(float)
-    passes.loc[valid & op.eq(">")] = (
-        rate_pct.loc[valid & op.eq(">")] > limit_pct.loc[valid & op.eq(">")]
-    ).astype(float)
-    return passes
+def _build_labels(frame: pd.DataFrame, root: Path) -> pd.DataFrame:
+    """Reuse production label semantics for every delivery in ``frame``.
 
-
-def _build_outcomes(
-    requests: pd.DataFrame,
-    outcomes: pd.DataFrame,
-    delivery_cases: pd.DataFrame,
-) -> pd.DataFrame:
-    work = outcomes[outcomes["stage"].eq("outcome")].copy()
-    work["reported_on"] = pd.to_datetime(work["reported_on"], errors="coerce")
-    work["count"] = pd.to_numeric(work["count"], errors="coerce")
-    work = work.merge(delivery_cases, on="delivery_id", how="inner")
-    label_map = requests[["case_id", "success_event", "as_of"]]
-    work = work.merge(label_map, on="case_id", how="inner")
-    work = work[work["event"].eq(work["success_event"])]
-    work = work.rename(columns={"as_of": "cutoff"})
-    latest = _latest_before(
-        work,
-        date_column="reported_on",
-        cutoff_column="cutoff",
-        sort_columns=("reported_on", "report_id"),
-        subset=("delivery_id",),
-        non_null_column="count",
+    ``MetricEngine`` owns settlement, pending/partial-window, event matching,
+    and latest-report selection. Training keeps a value only for confirmed
+    snapshots; pending or partial snapshots are exposed through status columns
+    and remain unlabelled so they cannot leak a future settlement.
+    """
+    config = Config(
+        repo_root=root,
+        dataset_dir=root,
+        output_path=root / "output.csv",
+        evaluation_dir=root / "evaluation",
+        llm=LLMConfig(),
     )
-    if latest.empty:
-        return pd.DataFrame(
-            columns=[
-                "delivery_id",
-                "label_outcome_count",
-                "label_outcome_reported_on",
-                "label_outcome_settles_on",
-                "label_outcome_definition",
-            ]
-        )
-    return latest[
-        [
-            "delivery_id",
-            "count",
-            "reported_on",
-            "settles_on",
-            "measurement_definition",
-        ]
-    ].rename(
-        columns={
-            "count": "label_outcome_count",
-            "reported_on": "label_outcome_reported_on",
-            "settles_on": "label_outcome_settles_on",
-            "measurement_definition": "label_outcome_definition",
+    store = DataStore(config)
+    engine = MetricEngine(store)
+    records: list[dict] = []
+    for row in frame[["delivery_id", "case_id"]].itertuples(index=False):
+        delivery_id = str(row.delivery_id)
+        request = store.requests_by_case.get(str(row.case_id))
+        record: dict = {
+            "delivery_id": delivery_id,
+            "label_outcome_count": np.nan,
+            "label_outcome_status": "unavailable",
+            "label_outcome_reported_on": pd.NaT,
+            "label_outcome_settles_on": None,
+            "label_outcome_definition": None,
+            "label_secondary_rate_pct": np.nan,
+            "label_secondary_meets_limit": np.nan,
+            "label_secondary_status": "unavailable",
+            "label_secondary_reported_on": pd.NaT,
+            "label_secondary_window_days": np.nan,
+            "label_secondary_numerator": np.nan,
+            "label_secondary_denominator": np.nan,
         }
-    )
+        if request is None:
+            records.append(record)
+            continue
 
+        outcomes, outcome_status, outcome_ids = engine.outcomes(request, [delivery_id])
+        record["label_outcome_status"] = outcome_status.value
+        if outcome_status.value == "confirmed" and outcomes is not None:
+            record["label_outcome_count"] = int(outcomes)
+        if outcome_ids:
+            report = store.outcome_by_report.get(outcome_ids[0])
+            if report is not None:
+                record["label_outcome_reported_on"] = report.reported_on
+                record["label_outcome_settles_on"] = report.settles_on
+                record["label_outcome_definition"] = report.measurement_definition
 
-def _build_secondary(
-    requests: pd.DataFrame,
-    secondary: pd.DataFrame,
-    delivery_cases: pd.DataFrame,
-) -> pd.DataFrame:
-    work = secondary.copy()
-    work["reported_on"] = pd.to_datetime(work["reported_on"], errors="coerce")
-    for column in ("numerator", "denominator", "window_days"):
-        work[column] = pd.to_numeric(work[column], errors="coerce")
-    work = work.merge(delivery_cases, on="delivery_id", how="inner")
-    metric_map = requests[
-        [
-            "case_id",
-            "secondary_metric",
-            "secondary_operator",
-            "secondary_limit_pct",
-            "as_of",
-        ]
-    ]
-    work = work.merge(metric_map, on="case_id", how="inner")
-    work = work[work["metric"].eq(work["secondary_metric"])]
-    work = work.rename(columns={"as_of": "cutoff"})
-    work = work[work["denominator"].fillna(0) > 0]
-    latest = _latest_before(
-        work,
-        date_column="reported_on",
-        cutoff_column="cutoff",
-        sort_columns=("reported_on", "report_id"),
-        subset=("delivery_id",),
-        non_null_column="numerator",
-    )
-    if latest.empty:
-        return pd.DataFrame(
-            columns=[
-                "delivery_id",
-                "label_secondary_rate_pct",
-                "label_secondary_meets_limit",
-                "label_secondary_reported_on",
-                "label_secondary_window_days",
-                "label_secondary_numerator",
-                "label_secondary_denominator",
-            ]
+        metric, numerator, denominator, secondary_ids = engine.secondary(
+            request, [delivery_id]
         )
-    latest = latest.copy()
-    latest["label_secondary_rate_pct"] = (
-        100.0 * latest["numerator"] / latest["denominator"]
-    )
-    latest["label_secondary_meets_limit"] = _secondary_meets_limit(
-        latest["label_secondary_rate_pct"],
-        latest["secondary_operator"],
-        latest["secondary_limit_pct"],
-    )
-    return latest[
-        [
-            "delivery_id",
-            "label_secondary_rate_pct",
-            "label_secondary_meets_limit",
-            "reported_on",
-            "window_days",
-            "numerator",
-            "denominator",
-        ]
-    ].rename(
-        columns={
-            "reported_on": "label_secondary_reported_on",
-            "window_days": "label_secondary_window_days",
-            "numerator": "label_secondary_numerator",
-            "denominator": "label_secondary_denominator",
-        }
-    )
+        record["label_secondary_status"] = metric.status.value
+        if metric.status.value == "confirmed" and metric.value is not None:
+            record["label_secondary_rate_pct"] = float(metric.value)
+            if metric.meets_limit is not None:
+                record["label_secondary_meets_limit"] = float(metric.meets_limit)
+        if secondary_ids:
+            report = store.secondary_by_report.get(secondary_ids[0])
+            if report is not None:
+                record["label_secondary_reported_on"] = report.reported_on
+                record["label_secondary_window_days"] = report.window_days
+                record["label_secondary_numerator"] = report.numerator
+                record["label_secondary_denominator"] = report.denominator
+        elif metric.status.value == "confirmed":
+            record["label_secondary_numerator"] = numerator
+            record["label_secondary_denominator"] = denominator
+        records.append(record)
+    labels = pd.DataFrame.from_records(records)
+    for column in ("label_outcome_reported_on", "label_secondary_reported_on"):
+        labels[column] = pd.to_datetime(labels[column], errors="coerce")
+    return labels
 
-def _build_limits(limits: pd.DataFrame) -> pd.DataFrame:
+
+def _build_limits(limits: pd.DataFrame, scope_cutoff: pd.Series) -> pd.DataFrame:
     work = limits.copy()
     work["effective_on"] = pd.to_datetime(work["effective_on"], errors="coerce")
     work["reported_on"] = pd.to_datetime(work["reported_on"], errors="coerce")
     work["max_spend_usd"] = pd.to_numeric(work["max_spend_usd"], errors="coerce")
+    work["cutoff"] = work["scope_id"].map(scope_cutoff)
+    work = work[
+        (work["reported_on"] <= work["cutoff"])
+        & (work["effective_on"] <= work["cutoff"])
+    ]
     work = work.sort_values(
         ["scope_id", "ad_id", "effective_on", "reported_on", "limit_id"],
         kind="mergesort",
@@ -277,9 +197,16 @@ def _build_limits(limits: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def _build_ab(ab_tests: pd.DataFrame) -> pd.DataFrame:
+def _build_ab(ab_tests: pd.DataFrame, delivery_cutoff: pd.Series) -> pd.DataFrame:
     work = ab_tests.copy()
     work["reported_on"] = pd.to_datetime(work["reported_on"], errors="coerce")
+    work["cutoff"] = work["delivery_id"].map(delivery_cutoff)
+    work = work[work["reported_on"] <= work["cutoff"]]
+    work = work.sort_values(
+        ["delivery_id", "reported_on", "comparison_id", "arm_id"],
+        kind="mergesort",
+    )
+    work = work.drop_duplicates(subset=["delivery_id"], keep="last")
     grouped = (
         work.groupby("delivery_id", as_index=False)
         .agg(
@@ -293,9 +220,11 @@ def _build_ab(ab_tests: pd.DataFrame) -> pd.DataFrame:
     return grouped
 
 
-def _build_video(video: pd.DataFrame) -> pd.DataFrame:
+def _build_video(video: pd.DataFrame, delivery_cutoff: pd.Series) -> pd.DataFrame:
     work = video.copy()
     work["reported_on"] = pd.to_datetime(work["reported_on"], errors="coerce")
+    work["cutoff"] = work["delivery_id"].map(delivery_cutoff)
+    work = work[work["reported_on"] <= work["cutoff"]]
     work = work.sort_values(["reported_on", "segment_report_id"], kind="mergesort")
     work = work.drop_duplicates(
         subset=["delivery_id", "segment_start_ms", "segment_end_ms"], keep="last"
@@ -366,13 +295,8 @@ def build_training_frame(
     deliveries = deliveries[deliveries["campaign_id"].eq(deliveries["campaign_id_ad"])]
     deliveries = deliveries.drop(columns=["campaign_id_ad"])
 
-    limits = _build_limits(tables["ad_limits"])
     scope_cutoff = deliveries.drop_duplicates("scope_id").set_index("scope_id")["as_of"]
-    limit_cutoff = limits["scope_id"].map(scope_cutoff)
-    limits = limits[
-        (limits["ad_cap_reported_on"] <= limit_cutoff)
-        & (limits["ad_cap_effective_on"] <= limit_cutoff)
-    ]
+    limits = _build_limits(tables["ad_limits"], scope_cutoff)
     deliveries = deliveries.merge(limits, on=("scope_id", "ad_id"), how="left")
 
     delivery_columns = [
@@ -420,17 +344,17 @@ def build_training_frame(
     ]
     frame = deliveries[delivery_columns].copy()
 
-    delivery_cases = frame[["delivery_id", "case_id"]].drop_duplicates("delivery_id")
-    outcomes = _build_outcomes(
-        requests, tables["outcome_reports"], delivery_cases
+    labels = _build_labels(frame, root)
+    frame = frame.merge(labels, on="delivery_id", how="left")
+    delivery_cutoff = frame.set_index("delivery_id")["as_of"]
+    frame = frame.merge(
+        _build_ab(tables["ab_tests"], delivery_cutoff), on="delivery_id", how="left"
     )
-    frame = frame.merge(outcomes, on="delivery_id", how="left")
-    secondary = _build_secondary(
-        requests, tables["secondary_reports"], delivery_cases
+    frame = frame.merge(
+        _build_video(tables["video_segment_metrics"], delivery_cutoff),
+        on="delivery_id",
+        how="left",
     )
-    frame = frame.merge(secondary, on="delivery_id", how="left")
-    frame = frame.merge(_build_ab(tables["ab_tests"]), on="delivery_id", how="left")
-    frame = frame.merge(_build_video(tables["video_segment_metrics"]), on="delivery_id", how="left")
     frame["has_video_segments"] = frame["has_video_segments"].fillna(0).astype(int)
     frame["has_ab"] = frame["has_ab"].fillna(0).astype(int)
     frame["is_sample"] = frame["request_source"].eq("sample").astype(int)

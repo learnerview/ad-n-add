@@ -63,8 +63,41 @@ NUMERIC_FEATURES = [
 
 FEATURES = CATEGORICAL_FEATURES + NUMERIC_FEATURES
 
+# These columns describe the historical delivery that is being explained.
+# They include realised spend and engagement and are therefore unavailable at a
+# future allocation decision. Keep them isolated so this model is never mistaken
+# for a future incremental-response model.
+POST_DELIVERY_FEATURES = [
+    "impressions",
+    "clicks",
+    "interactions",
+    "video_starts",
+    "spend_usd",
+    "ctr",
+    "cpc",
+    "cpm",
+    "interaction_rate",
+    "video_start_rate",
+    "days_delivery_to_asof",
+    "delivery_month",
+    "delivery_dow",
+    "has_ab",
+    "has_video_segments",
+    "video_segment_count",
+    "video_segment_cta_clicks",
+    "video_segment_playbacks",
+    "video_segment_completions",
+]
+
+PRE_DECISION_FEATURES = [
+    column for column in FEATURES if column not in POST_DELIVERY_FEATURES
+]
+
 TARGET_OUTCOME = "label_outcome_count"
 TARGET_SECONDARY_PASS = "label_secondary_meets_limit"
+TARGET_SEMANTICS = "observed_historical_delivery_outcome"
+PREDICTION_CONTEXT = "historical_performance_estimation"
+CAUSAL_IDENTIFIED = False
 
 
 def feature_columns() -> list[str]:
@@ -125,8 +158,13 @@ __all__ = [
     "CATEGORICAL_FEATURES",
     "NUMERIC_FEATURES",
     "FEATURES",
+    "POST_DELIVERY_FEATURES",
+    "PRE_DECISION_FEATURES",
     "TARGET_OUTCOME",
     "TARGET_SECONDARY_PASS",
+    "TARGET_SEMANTICS",
+    "PREDICTION_CONTEXT",
+    "CAUSAL_IDENTIFIED",
     "build_preprocessor",
     "feature_columns",
     "make_pipeline",

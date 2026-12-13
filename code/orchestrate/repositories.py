@@ -66,7 +66,9 @@ class DataStore:
         self.deliveries_by_scope: dict[str, list[Delivery]] = defaultdict(list)
         self.deliveries_by_ad: dict[str, list[Delivery]] = defaultdict(list)
         self.outcomes_by_delivery: dict[str, list[OutcomeRow]] = defaultdict(list)
+        self.outcome_by_report: dict[str, OutcomeRow] = {}
         self.secondary_by_delivery: dict[str, list[SecondaryRow]] = defaultdict(list)
+        self.secondary_by_report: dict[str, SecondaryRow] = {}
         self.limits_by_scope_ad: dict[tuple[str, str], list[AdLimitRow]] = defaultdict(list)
         self.ab_rows: list[ABTestRow] = []
         self.ab_by_case: dict[str, list[ABTestRow]] = defaultdict(list)
@@ -171,20 +173,24 @@ class DataStore:
 
     def _load_outcomes(self) -> None:
         for r in self._query("outcome_reports.sqlite", "SELECT * FROM outcome_reports"):
-            self.outcomes_by_delivery[r["delivery_id"]].append(OutcomeRow(
+            row = OutcomeRow(
                 report_id=r["report_id"], delivery_id=r["delivery_id"], event=r["event"] or "",
                 stage=r["stage"] or "", count=_i(r["count"]), reported_on=r["reported_on"] or "",
                 settles_on=r["settles_on"], measurement_definition=r["measurement_definition"],
-            ))
+            )
+            self.outcomes_by_delivery[row.delivery_id].append(row)
+            self.outcome_by_report[row.report_id] = row
 
     def _load_secondary(self) -> None:
         for r in self._query("secondary_reports.sqlite", "SELECT * FROM secondary_reports"):
-            self.secondary_by_delivery[r["delivery_id"]].append(SecondaryRow(
+            row = SecondaryRow(
                 report_id=r["report_id"], delivery_id=r["delivery_id"], metric=r["metric"] or "",
                 numerator=_i(r["numerator"]), denominator=_i(r["denominator"]),
                 window_days=_i(r["window_days"]), reported_on=r["reported_on"] or "",
                 settles_on=r["settles_on"],
-            ))
+            )
+            self.secondary_by_delivery[row.delivery_id].append(row)
+            self.secondary_by_report[row.report_id] = row
 
     def _load_limits(self) -> None:
         for r in self._query("ad_limits.sqlite", "SELECT * FROM ad_limits"):

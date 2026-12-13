@@ -101,7 +101,12 @@ class EmpiricalResponseCurve:
     def outcomes_at_spend(self, spend: float) -> float:
         return max(0.0, float(spend) * self.rate_at_spend(float(spend)))
 
-    def marginal_outcomes(self, current_spend: float, added_spend: float) -> float:
+    def observed_increment_association(
+        self, current_spend: float, added_spend: float
+    ) -> float:
+        """Describe the observed curve difference; this is not incremental lift."""
+        if self.causal_identified:
+            raise AssertionError("observed curves cannot be flagged causal")
         return self.outcomes_at_spend(current_spend + added_spend) - self.outcomes_at_spend(
             current_spend
         )
